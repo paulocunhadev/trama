@@ -1,0 +1,525 @@
+'use strict';
+/**
+ * Trama — servidor HTTP (zero dependências).
+ *
+ * API pública:
+ *   GET  /api/health               status + modelos configurados
+ *   POST /api/auth/register        { username, password } -> cria conta (a 1ª vira admin)
+ *   POST /api/auth/login           { username, password } -> sessão (cookie HttpOnly)
+ *   POST /api/auth/logout          encerra a sessão
+ *   GET  /covers/<arquivo>         imagem de capa de personagem (pública)
+ *
+ * API autenticada (cookie de sessão):
+ *   GET  /api/auth/me                   conta atual
+ *   GET  /api/models                    modelos disponíveis na sua conta NIM
+ *   GET  /api/characters                lista personagens (+message_count)
+ *   GET  /api/conversations?characterId=  conversas próprias (+ antigas sem dono)
+ *   POST /api/conversations             { characterId } -> cria (dona: conta logada)
+ *   GET  /api/conversations/:id/messages  histórico
+ *   POST /api/conversations/:id/messages  { content } -> SSE com a resposta
+ *
+ * API admin (somente role 'admin'):
+ *   POST   /api/characters              cria personagem
+ *   PUT    /api/characters/:id          edita personagem
+ *   DELETE /api/characters/:id          apaga personagem (e suas conversas/memórias/capa)
+ *   POST   /api/characters/:id/cover    { image: "data:image/...;base64,..." } define a capa
+ *   DELETE /api/characters/:id/cover    remove a capa
+ *
+ * UI:  GET /  -> public/index.html
+ */
+
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const nim = require('./src/nim');
+const { db } = require('./src/db');
+const memory = require('./src/memory');
+const auth = require('./src/auth');
+
+const PORT = Number(process.env.PORT || 3000);
+// 0.0.0.0 = acessível na rede local (celular/tablet no mesmo Wi-Fi).
+// Para fechar só no computador, defina HOST=127.0.0.1 no .env.
+const HOST = process.env.HOST || '0.0.0.0';
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const COVERS_DIR = path.join(__dirname, 'data', 'covers');
+fs.mkdirSync(COVERS_DIR, { recursive: true });
+
+// ---------- helpers ----------
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+  res.end(body);
+}
+
+function readBody(req, limitBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limitBytes) {
+        reject(Object.assign(new Error('Corpo da requisição muito grande.'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(Object.assign(new Error('JSON inválido.'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStatic(res, filePath, contentType) {
+  fs.readFile(filePath, (err, data) => {
+    if (err) {
+      sendJson(res, 404, { error: 'não encontrado' });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': data.length, 'Cache-Control': 'no-store' });
+    res.end(data);
+  });
+}
+
+function setSessionCookie(res, token) {
+  res.setHeader(
+    'Set-Cookie',
+    `${auth.COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(auth.SESSION_TTL_MS / 1000)}`
+  );
+}
+
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', `${auth.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+}
+
+// ---------- capas (imagens dos personagens) ----------
+
+const IMAGE_TYPES = [
+  { ext: 'png', test: (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
+  { ext: 'jpg', test: (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { ext: 'gif', test: (b) => b.length > 6 && b.slice(0, 6).toString('ascii') === 'GIF8' },
+  { ext: 'webp', test: (b) => b.length > 12 && b.slice(0, 4).toString('ascii') === 'RIFF' && b.slice(8, 12).toString('ascii') === 'WEBP' },
+];
+
+function detectImageExt(buf) {
+  for (const t of IMAGE_TYPES) if (t.test(buf)) return t.ext;
+  return null;
+}
+
+function removeCoverFile(url) {
+  if (!url || !url.startsWith('/covers/')) return;
+  const file = path.basename(url);
+  if (!file || file.includes('..')) return;
+  fs.rm(path.join(COVERS_DIR, file), { force: true }, () => {});
+}
+
+function setCover(res, charId, dataUrl) {
+  const m = /^data:image\/(?:png|jpe?g|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(dataUrl || ''));
+  if (!m) return sendJson(res, 400, { error: 'Imagem inválida — envie um data URL PNG, JPG, GIF ou WebP.' });
+  const buf = Buffer.from(m[1].replace(/\s+/g, ''), 'base64');
+  if (!buf.length) return sendJson(res, 400, { error: 'Imagem vazia.' });
+  if (buf.length > 5 * 1024 * 1024) return sendJson(res, 400, { error: 'Imagem muito grande (máximo 5 MB).' });
+  const ext = detectImageExt(buf);
+  if (!ext) return sendJson(res, 400, { error: 'Não reconheci o formato — use PNG, JPG, GIF ou WebP.' });
+
+  const character = qCharacter.get(charId);
+  if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+
+  removeCoverFile(character.cover_image);
+  const file = `cover-${charId}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  fs.writeFileSync(path.join(COVERS_DIR, file), buf);
+  db.prepare('UPDATE characters SET cover_image = ? WHERE id = ?').run('/covers/' + file, charId);
+  return sendJson(res, 200, qCharacter.get(charId));
+}
+
+// ---------- consultas ----------
+
+const qCharacters = db.prepare(`
+  SELECT ch.*,
+         (SELECT COUNT(*) FROM messages m JOIN conversations cv ON cv.id = m.conversation_id
+           WHERE cv.character_id = ch.id) AS message_count
+  FROM characters ch ORDER BY ch.id
+`);
+const qCharacter = db.prepare('SELECT * FROM characters WHERE id = ?');
+const qConvList = db.prepare(`
+  SELECT c.*, ch.name AS character_name, ch.tagline AS character_tagline, ch.cover_image AS character_cover,
+         (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message
+  FROM conversations c JOIN characters ch ON ch.id = c.character_id
+  WHERE (? IS NULL OR c.character_id = ?)
+    AND (c.user_id = ? OR c.user_id IS NULL)
+  ORDER BY c.updated_at DESC, c.id DESC
+`);
+const qConv = db.prepare('SELECT * FROM conversations WHERE id = ?');
+const qMessages = db.prepare('SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id');
+const qUserByName = db.prepare('SELECT * FROM users WHERE username = ?');
+const qUserCount = db.prepare('SELECT COUNT(*) AS n FROM users');
+const insUser = db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)");
+
+// ---------- contas / sessão ----------
+
+function currentUser(req) {
+  return auth.getUserBySession(db, req);
+}
+
+function startSession(res, user) {
+  const { token } = auth.createSession(db, user.id);
+  setSessionCookie(res, token);
+}
+
+// ---------- SSE do chat ----------
+
+async function handleChatStream(req, res, convId, user) {
+  const conv = qConv.get(convId);
+  if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+  if (conv.user_id !== null && conv.user_id !== user.id) {
+    return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+  }
+  const character = qCharacter.get(conv.character_id);
+  if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (err) {
+    return sendJson(res, err.status || 400, { error: err.message });
+  }
+  const userText = String(body.content || '').trim();
+  if (!userText) return sendJson(res, 400, { error: 'Mensagem vazia.' });
+  if (userText.length > 8000) return sendJson(res, 400, { error: 'Mensagem muito longa (máx. 8000 caracteres).' });
+
+  // Prepara headers SSE
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  const sse = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+
+  // Aborta a chamada à NIM se o cliente desconectar
+  const abort = new AbortController();
+  req.on('close', () => abort.abort());
+
+  try {
+    // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
+    const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
+      convId, character, conv.user_name, userText, abort.signal
+    );
+
+    // 2) Streaming da resposta
+    let full = '';
+    const result = await nim.chatStream(apiMessages, {
+      temperature: Number(process.env.CHAT_TEMPERATURE || 0.9),
+      maxTokens: Number(process.env.CHAT_MAX_TOKENS || 4096),
+      topP: Number(process.env.CHAT_TOP_P || 0.95),
+      signal: abort.signal,
+      onDelta: (piece) => {
+        full += piece;
+        if (!res.writableEnded) sse({ type: 'token', text: piece });
+      },
+    });
+    if (!full && result.content) full = result.content;
+
+    // 3) Salva a resposta (rápido) e finaliza o stream imediatamente
+    const assistantMsgId = memory.saveReply(convId, full);
+
+    if (!res.writableEnded) {
+      sse({
+        type: 'done',
+        finish: result.finish || null,
+        tokens: (result.usage && result.usage.total_tokens) || null,
+        context_tokens: tokensUsed,
+      });
+      res.end();
+    }
+
+    // 4) Memória em segundo plano (embedding + possível compactação):
+    //    não atrasa o "done" nem o próximo turno do usuário.
+    memory.processReplyMemory(convId, assistantMsgId, full).catch((err) =>
+      console.error('[memory] erro em segundo plano:', err.message)
+    );
+  } catch (err) {
+    console.error('[chat] erro:', err.message);
+    if (!res.writableEnded) {
+      sse({ type: 'error', message: err.message || 'Erro interno.' });
+      res.end();
+    }
+  }
+}
+
+// ---------- rotas ----------
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const p = url.pathname;
+
+  try {
+    // ---- estático ----
+    if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+      return serveStatic(res, path.join(PUBLIC_DIR, 'index.html'), 'text/html; charset=utf-8');
+    }
+
+    // ---- capas (imagens) ----
+    if (req.method === 'GET' && p.startsWith('/covers/')) {
+      const file = path.basename(p);
+      if (!file || file.includes('..')) return sendJson(res, 400, { error: 'nome inválido' });
+      fs.readFile(path.join(COVERS_DIR, file), (err, data) => {
+        if (err) return sendJson(res, 404, { error: 'imagem não encontrada' });
+        const ext = path.extname(file).slice(1);
+        const type = ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+        res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'public, max-age=86400' });
+        res.end(data);
+      });
+      return;
+    }
+
+    // ---- API pública ----
+    if (p === '/api/health' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        key_configured: nim.hasKey(),
+        chat_model: nim.CHAT_MODEL,
+        embed_model: nim.EMBED_MODEL,
+        base_url: nim.BASE_URL,
+      });
+    }
+
+    if (p === '/api/auth/register' && req.method === 'POST') {
+      const body = await readBody(req);
+      const username = String(body.username || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!/^[\p{L}0-9._\- ]{2,30}$/u.test(username)) {
+        return sendJson(res, 400, { error: 'Usuário: 2 a 30 caracteres (letras, números, espaço, ponto, hífen ou underline).' });
+      }
+      if (password.length < 6) return sendJson(res, 400, { error: 'A senha precisa de pelo menos 6 caracteres.' });
+      if (qUserByName.get(username)) return sendJson(res, 409, { error: 'Este nome de usuário já existe.' });
+
+      const isFirst = qUserCount.get().n === 0;
+      const role = isFirst ? 'admin' : 'user';
+      let info;
+      try {
+        info = insUser.run(username, auth.hashPassword(password), role);
+      } catch (err) {
+        if (String(err.message).includes('UNIQUE')) return sendJson(res, 409, { error: 'Este nome de usuário já existe.' });
+        throw err;
+      }
+      const user = { id: Number(info.lastInsertRowid), username, role };
+      startSession(res, user);
+      return sendJson(res, 201, user);
+    }
+
+    if (p === '/api/auth/login' && req.method === 'POST') {
+      const body = await readBody(req);
+      const username = String(body.username || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      const row = qUserByName.get(username);
+      if (!row || !auth.verifyPassword(password, row.password_hash)) {
+        return sendJson(res, 401, { error: 'Usuário ou senha incorretos.' });
+      }
+      const user = { id: row.id, username: row.username, role: row.role };
+      startSession(res, user);
+      return sendJson(res, 200, user);
+    }
+
+    if (p === '/api/auth/logout' && req.method === 'POST') {
+      auth.destroySession(db, req);
+      clearSessionCookie(res);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (p === '/api/auth/me' && req.method === 'GET') {
+      const user = currentUser(req);
+      if (!user) return sendJson(res, 401, { error: 'Não autenticado.' });
+      return sendJson(res, 200, user);
+    }
+
+    // ---- a partir daqui tudo exige login ----
+    const user = currentUser(req);
+    if (!user) return sendJson(res, 401, { error: 'Não autenticado.' });
+    const isAdmin = user.role === 'admin';
+
+    if (p === '/api/models' && req.method === 'GET') {
+      return sendJson(res, 200, { models: await nim.listModels() });
+    }
+
+    if (p === '/api/characters' && req.method === 'GET') {
+      return sendJson(res, 200, { characters: qCharacters.all() });
+    }
+
+    if (p === '/api/characters' && req.method === 'POST') {
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem criar personagens.' });
+      const body = await readBody(req);
+      const name = String(body.name || '').trim();
+      const persona = String(body.persona || '').trim();
+      if (!name || !persona) return sendJson(res, 400, { error: 'Campos obrigatórios: name, persona.' });
+      const info = db.prepare(
+        'INSERT INTO characters (name, tagline, genre, era, persona, scenario, greeting, examples) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        name.slice(0, 120),
+        String(body.tagline || '').slice(0, 300),
+        String(body.genre || '').slice(0, 60),
+        String(body.era || '').slice(0, 80),
+        persona,
+        String(body.scenario || '').slice(0, 2000),
+        String(body.greeting || '').slice(0, 2000),
+        String(body.examples || '').slice(0, 4000)
+      );
+      return sendJson(res, 201, qCharacter.get(Number(info.lastInsertRowid)));
+    }
+
+    // /api/characters/:id/cover  (POST/DELETE — só admin)
+    const charCover = p.match(/^\/api\/characters\/(\d+)\/cover$/);
+    if (charCover) {
+      const charId = Number(charCover[1]);
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem gerenciar capas.' });
+
+      if (req.method === 'POST') {
+        const body = await readBody(req, 8 * 1024 * 1024);
+        return setCover(res, charId, body.image);
+      }
+      if (req.method === 'DELETE') {
+        const character = qCharacter.get(charId);
+        if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+        removeCoverFile(character.cover_image);
+        db.prepare("UPDATE characters SET cover_image = '' WHERE id = ?").run(charId);
+        return sendJson(res, 200, qCharacter.get(charId));
+      }
+    }
+
+    // /api/characters/:id  (PUT/DELETE — só admin)
+    const charEdit = p.match(/^\/api\/characters\/(\d+)$/);
+    if (charEdit) {
+      const charId = Number(charEdit[1]);
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem gerenciar personagens.' });
+
+      if (req.method === 'PUT') {
+        const body = await readBody(req);
+        const current = qCharacter.get(charId);
+        if (!current) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+        const name = body.name !== undefined ? String(body.name).trim() : current.name;
+        const persona = body.persona !== undefined ? String(body.persona).trim() : current.persona;
+        if (!name || !persona) return sendJson(res, 400, { error: 'name e persona não podem ficar vazios.' });
+        const pick = (field, max) =>
+          (body[field] !== undefined ? String(body[field]) : current[field]).slice(0, max);
+        db.prepare(`
+          UPDATE characters SET name = ?, tagline = ?, genre = ?, era = ?, persona = ?, scenario = ?, greeting = ?, examples = ?
+          WHERE id = ?
+        `).run(
+          name.slice(0, 120),
+          pick('tagline', 300),
+          pick('genre', 60),
+          pick('era', 80),
+          persona,
+          pick('scenario', 2000),
+          pick('greeting', 2000),
+          pick('examples', 4000),
+          charId
+        );
+        return sendJson(res, 200, qCharacter.get(charId));
+      }
+
+      if (req.method === 'DELETE') {
+        const current = qCharacter.get(charId);
+        if (!current) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+        removeCoverFile(current.cover_image);
+        // memórias sem FK caem junto manualmente; conversas/messages caem em cascata
+        db.prepare(
+          'DELETE FROM embeddings WHERE conversation_id IN (SELECT id FROM conversations WHERE character_id = ?)'
+        ).run(charId);
+        db.prepare(
+          'DELETE FROM facts WHERE conversation_id IN (SELECT id FROM conversations WHERE character_id = ?)'
+        ).run(charId);
+        db.prepare('DELETE FROM characters WHERE id = ?').run(charId);
+        return sendJson(res, 200, { ok: true, deleted: current.name });
+      }
+    }
+
+    if (p === '/api/conversations' && req.method === 'GET') {
+      const characterId = url.searchParams.get('characterId');
+      const cid = characterId ? Number(characterId) : null;
+      return sendJson(res, 200, { conversations: qConvList.all(cid, cid, user.id) });
+    }
+
+    if (p === '/api/conversations' && req.method === 'POST') {
+      const body = await readBody(req);
+      const characterId = Number(body.characterId);
+      const character = qCharacter.get(characterId);
+      if (!character) return sendJson(res, 400, { error: 'characterId inválido.' });
+
+      const info = db.prepare('INSERT INTO conversations (character_id, user_name, user_id) VALUES (?, ?, ?)')
+        .run(characterId, user.username, user.id);
+      const convId = Number(info.lastInsertRowid);
+
+      // Saudação inicial da personagem
+      if (character.greeting) {
+        db.prepare("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'assistant', ?)").run(convId, character.greeting);
+      }
+      return sendJson(res, 201, qConv.get(convId));
+    }
+
+    // /api/conversations/:id/messages
+    const m = p.match(/^\/api\/conversations\/(\d+)\/messages$/);
+    if (m) {
+      const convId = Number(m[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      if (req.method === 'GET') {
+        const character = qCharacter.get(conv.character_id);
+        return sendJson(res, 200, { conversation: conv, character, messages: qMessages.all(convId) });
+      }
+      if (req.method === 'POST') {
+        return handleChatStream(req, res, convId, user);
+      }
+    }
+
+    sendJson(res, 404, { error: 'rota não encontrada' });
+  } catch (err) {
+    console.error('[server] erro:', err);
+    if (!res.headersSent) sendJson(res, err.status || 500, { error: err.message || 'Erro interno.' });
+    else if (!res.writableEnded) { res.write(`data: ${JSON.stringify({ type: 'error', message: err.message })}\n\n`); res.end(); }
+  }
+});
+
+function lanAddresses() {
+  const out = [];
+  const ifs = os.networkInterfaces();
+  for (const name of Object.keys(ifs)) {
+    for (const i of ifs[name] || []) {
+      if (i.family === 'IPv4' && !i.internal) out.push(i.address);
+    }
+  }
+  return out;
+}
+
+server.listen(PORT, HOST, () => {
+  console.log('');
+  console.log('  ╔══════════════════════════════════════════════╗');
+  console.log('  ║  TRAMA — roleplay com memória persistente    ║');
+  console.log('  ╚══════════════════════════════════════════════╝');
+  console.log(`  Chat:  ${nim.CHAT_MODEL}`);
+  console.log(`  Embed: ${nim.EMBED_MODEL}`);
+  console.log(`  Chave NIM configurada: ${nim.hasKey() ? 'SIM ✅' : 'NÃO ❌ (edite o .env)'}`);
+  console.log(`  Contas: ${qUserCount.get().n} cadastrada(s) — a 1ª registrada vira admin`);
+  console.log('');
+  console.log(`  Neste computador:  http://localhost:${PORT}`);
+  for (const ip of lanAddresses()) {
+    console.log(`  Na rede local:      http://${ip}:${PORT}   (celular/tablet no mesmo Wi-Fi)`);
+  }
+  if (HOST !== '127.0.0.1') {
+    console.log('  Dica: se outro aparelho não conectar, permita o Node no Firewall do Windows.');
+  }
+  console.log('');
+});

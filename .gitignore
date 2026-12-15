@@ -1,0 +1,14 @@
+# Segredos — nunca versionar
+.env
+
+# Banco de dados local
+data/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# SO / editores
+.DS_Store
+Thumbs.db
+*.swp

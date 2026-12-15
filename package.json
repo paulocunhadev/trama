@@ -1,0 +1,14 @@
+{
+  "name": "trama",
+  "version": "1.3.0",
+  "description": "Trama — roleplay local responsivo (celular/tablet), com contas (admin/user), memória persistente e elenco diversificado (gêneros e épocas), via API NVIDIA NIM. Zero dependências externas.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "license": "MIT",
+  "private": true
+}
