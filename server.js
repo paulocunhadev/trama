@@ -43,6 +43,12 @@ const PORT = Number(process.env.PORT || 3000);
 // 0.0.0.0 = acessível na rede local (celular/tablet no mesmo Wi-Fi).
 // Para fechar só no computador, defina HOST=127.0.0.1 no .env.
 const HOST = process.env.HOST || '0.0.0.0';
+// Publicação atrás de proxy HTTPS (ex.: Caddy): COOKIE_SECURE=1 no .env
+// faz o cookie de sessão trafegar somente em conexões seguras.
+const COOKIE_SECURE = ['1', 'true', 'on'].includes(String(process.env.COOKIE_SECURE || '').toLowerCase());
+// Se REGISTER_CODE estiver definido no .env, o cadastro passa a exigir esse código
+// (mantém o servidor público restrito a quem você convidar).
+const REGISTER_CODE = String(process.env.REGISTER_CODE || '').trim();
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COVERS_DIR = path.join(__dirname, 'data', 'covers');
 fs.mkdirSync(COVERS_DIR, { recursive: true });
@@ -94,12 +100,12 @@ function serveStatic(res, filePath, contentType) {
 function setSessionCookie(res, token) {
   res.setHeader(
     'Set-Cookie',
-    `${auth.COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(auth.SESSION_TTL_MS / 1000)}`
+    `${auth.COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict${COOKIE_SECURE ? '; Secure' : ''}; Max-Age=${Math.floor(auth.SESSION_TTL_MS / 1000)}`
   );
 }
 
 function clearSessionCookie(res) {
-  res.setHeader('Set-Cookie', `${auth.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
+  res.setHeader('Set-Cookie', `${auth.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict${COOKIE_SECURE ? '; Secure' : ''}; Max-Age=0`);
 }
 
 // ---------- capas (imagens dos personagens) ----------
@@ -291,6 +297,7 @@ const server = http.createServer(async (req, res) => {
         chat_model: nim.CHAT_MODEL,
         embed_model: nim.EMBED_MODEL,
         base_url: nim.BASE_URL,
+        register_code_required: Boolean(REGISTER_CODE),
       });
     }
 
@@ -302,6 +309,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Usuário: 2 a 30 caracteres (letras, números, espaço, ponto, hífen ou underline).' });
       }
       if (password.length < 6) return sendJson(res, 400, { error: 'A senha precisa de pelo menos 6 caracteres.' });
+      if (REGISTER_CODE && String(body.registerCode || '').trim() !== REGISTER_CODE) {
+        return sendJson(res, 403, { error: 'Código de cadastro incorreto.' });
+      }
       if (qUserByName.get(username)) return sendJson(res, 409, { error: 'Este nome de usuário já existe.' });
 
       const isFirst = qUserCount.get().n === 0;

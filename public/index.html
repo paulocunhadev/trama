@@ -422,6 +422,8 @@
       <input id="authUser" autocomplete="username" maxlength="30" required>
       <label for="authPass">Senha</label>
       <input id="authPass" type="password" autocomplete="current-password" required>
+      <label for="authCode" id="authCodeLabel" style="display:none">Código de cadastro</label>
+      <input id="authCode" autocomplete="off" maxlength="64" placeholder="se o servidor exigir" style="display:none">
       <div id="authError"></div>
       <button type="submit" class="btn primary" id="authSubmit">Entrar</button>
     </form>
@@ -653,6 +655,18 @@ function setAuthMode(mode) {
   $('authHint').style.display = mode === 'register' ? '' : 'none';
   $('authPass').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
   $('authError').textContent = '';
+  // O campo de código só aparece se o servidor exigir REGISTER_CODE.
+  if (mode === 'register') {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((j) => {
+        const needs = Boolean(j && j.register_code_required) && authMode === 'register';
+        $('authCodeLabel').style.display = needs ? '' : 'none';
+        $('authCode').style.display = needs ? '' : 'none';
+        if (!needs) $('authCode').value = '';
+      })
+      .catch(() => {});
+  }
 }
 
 $('tabLogin').addEventListener('click', () => setAuthMode('login'));
@@ -662,6 +676,8 @@ $('authForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('authError').textContent = '';
   const payload = { username: $('authUser').value.trim(), password: $('authPass').value };
+  const code = $('authCode').value.trim();
+  if (code) payload.registerCode = code;
   try {
     const r = await fetch('/api/auth/' + authMode, {
       method: 'POST',

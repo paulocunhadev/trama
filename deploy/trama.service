@@ -1,0 +1,32 @@
+# Serviço systemd para manter o Trama no ar no seu servidor.
+#
+# Instalação (veja o passo 7 do DEPLOY.md):
+#   1. Ajuste as três linhas marcadas com AJUSTE:
+#      - User:             usuário que você usa para acessar o servidor por SSH
+#      - WorkingDirectory: caminho completo da pasta trama no servidor
+#      - ExecStart:        caminho completo do node (descubra com `which node`) + /server.js
+#   2. sudo cp deploy/trama.service /etc/systemd/system/trama.service
+#   3. sudo systemctl daemon-reload
+#   4. sudo systemctl enable --now trama
+
+[Unit]
+Description=Trama — roleplay com IA (Node + node:sqlite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# AJUSTE: usuário do servidor
+User=USUARIO
+# AJUSTE: caminho completo da pasta do projeto
+WorkingDirectory=/home/USUARIO/trama
+# AJUSTE: caminho do node (veja `which node`) + caminho do server.js
+ExecStart=/usr/bin/node /home/USUARIO/trama/server.js
+Restart=on-failure
+RestartSec=3
+# Endurecimento básico (o app só precisa da própria pasta e da rede de saída)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
