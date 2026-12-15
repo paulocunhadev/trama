@@ -210,7 +210,10 @@ async function handleChatStream(req, res, convId, user) {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   });
-  const sse = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const sse = (obj) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  };
 
   // Aborta a chamada à NIM se o cliente desconectar
   const abort = new AbortController();
@@ -266,7 +269,16 @@ async function handleChatStream(req, res, convId, user) {
 // ---------- rotas ----------
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  // Se o cliente desconectar (aba fechada, tela do celular apagada, rede),
+  // escrever no socket morto não pode derrubar o servidor: engolir o erro.
+  res.on('error', () => {});
+
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    return sendJson(res, 400, { error: 'Requisição inválida.' });
+  }
   const p = url.pathname;
 
   try {

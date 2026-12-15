@@ -58,35 +58,56 @@ async function nimRequest(pathname, body, opts = {}) {
     throw makeError('NIM_API_KEY ausente ou inválida. Cole sua chave nvapi-... no arquivo .env e reinicie o servidor.', 500);
   }
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
-  if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  // A cota gratuita da NIM pode limitar requisições (429) ou ter falha
+  // passageira (502/503/504): tenta de novo até 2 vezes, com pausa, antes
+  // de desistir. O retry só acontece ANTES de o stream começar (nunca
+  // duplica conteúdo já entregue).
+  const RETRYABLE = new Set([429, 502, 503, 504]);
+  const MAX_RETRIES = 2;
+  let ctrl = null;
+  let timer = null;
+  let res = null;
 
-  let res;
-  try {
-    res = await fetch(BASE_URL + pathname, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${API_KEY}`,
-        'Content-Type': 'application/json',
-        Accept: stream ? 'text/event-stream' : 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: ctrl.signal,
-    });
-  } catch (err) {
-    clearTimeout(timer);
-    if (err.name === 'AbortError') throw makeError('Tempo esgotado ou conexão cancelada com a NIM.', 504);
-    throw makeError('Falha de conexão com a API NIM: ' + err.message, 502);
-  }
+  for (let attempt = 0; ; attempt++) {
+    if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499);
+    ctrl = new AbortController();
+    timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
 
-  if (!res.ok) {
-    clearTimeout(timer);
+    try {
+      res = await fetch(BASE_URL + pathname, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${API_KEY}`,
+          'Content-Type': 'application/json',
+          Accept: stream ? 'text/event-stream' : 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      if (err.name === 'AbortError') throw makeError('Tempo esgotado ou conexão cancelada com a NIM.', 504);
+      throw makeError('Falha de conexão com a API NIM: ' + err.message, 502);
+    }
+
+    if (res.ok) break; // o timer segue ativo e cobre a leitura do stream (limpo no finally)
+
     let detail = '';
     try {
       const j = await res.json();
       detail = (j.error && j.error.message) || j.detail || JSON.stringify(j).slice(0, 250);
     } catch { /* corpo não-JSON */ }
+
+    if (RETRYABLE.has(res.status) && attempt < MAX_RETRIES) {
+      const waitMs = (attempt + 1) * 8000; // 8s, depois 16s
+      console.warn(`[nim] NIM respondeu ${res.status} — nova tentativa em ${waitMs / 1000}s (${attempt + 1}/${MAX_RETRIES})`);
+      clearTimeout(timer);
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+
+    clearTimeout(timer);
     if (res.status === 401) throw makeError('Chave NIM rejeitada (401). Verifique a chave no .env.', 500);
     if (res.status === 429) throw makeError('Limite de requisições da NIM atingido (429). Aguarde ~1 minuto e tente de novo.', 429);
     throw makeError(`NIM respondeu ${res.status}${detail ? ': ' + detail : ''}`, 502);

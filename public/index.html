@@ -1079,9 +1079,13 @@ async function send() {
     if (!contentEl) contentEl = addBubble('assistant', '…', currentConv);
   } catch (err) {
     typing.remove();
+    let msg = err.message || 'Erro desconhecido.';
+    if (/network error|failed to fetch|networkerror|load failed/i.test(msg)) {
+      msg = 'A conexão com o servidor caiu no meio da resposta. Confira sua internet e envie de novo.';
+    }
     const div = document.createElement('div');
     div.className = 'msg error';
-    div.textContent = '⚠️ ' + err.message;
+    div.textContent = '⚠️ ' + msg;
     $('messages').appendChild(div);
   } finally {
     streaming = false;
