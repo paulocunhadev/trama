@@ -352,6 +352,13 @@
   .memFact .iconBtn { flex: none; width: 22px; height: 22px; padding: 0; font-size: 10px; }
   .msgActions { display: flex; justify-content: center; margin: 4px 0 10px; }
   .msgActions .btn { font-size: 11px; padding: 5px 10px; }
+  .msgEditBtn { margin-left: auto; background: none; border: none; cursor: pointer; font-size: 11px; opacity: 0.4; padding: 0 2px; }
+  .msgEditBtn:hover { opacity: 1; }
+  .msgEditor textarea {
+    width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+    border-radius: 7px; padding: 8px; font-size: 13px; font-family: inherit; resize: vertical;
+  }
+  .msgEditor .formBtns { display: flex; gap: 8px; margin-top: 8px; }
   .coverEdit { display: flex; gap: 12px; margin: 12px 0 2px; align-items: flex-start; }
   #coverPreview {
     width: 84px; height: 112px; border-radius: 10px; overflow: hidden; flex: none;
@@ -1202,7 +1209,7 @@ function renderMessages(messages, conv) {
     }
     return;
   }
-  for (const m of messages) addBubble(m.role, m.content, conv);
+  for (const m of messages) addBubble(m.role, m.content, conv, m.id);
   // "Regerar" aparece abaixo da última resposta — só quando já houve troca
   // (conversa só com saudação não tem o que regerar).
   if (messages.some((m) => m.role === 'assistant') && messages.some((m) => m.role === 'user')) {
@@ -1218,7 +1225,7 @@ function renderMessages(messages, conv) {
   box.scrollTop = box.scrollHeight;
 }
 
-function addBubble(role, content, conv) {
+function addBubble(role, content, conv, msgId) {
   const div = document.createElement('div');
   div.className = 'msg ' + role;
   const who = document.createElement('div');
@@ -1228,12 +1235,74 @@ function addBubble(role, content, conv) {
     : (currentChar ? currentChar.name : 'Personagem');
   div.appendChild(who);
   const body = document.createElement('div');
+  body.dataset.raw = content;
   body.innerHTML = esc(content)
     .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
     .replace(/\n/g, '<br>');
   div.appendChild(body);
   $('messages').appendChild(div);
+  if (msgId) enableEdit(body, msgId);
   return body;
+}
+
+// ---------- revisão manual das mensagens (editar texto) ----------
+function enableEdit(bodyEl, msgId) {
+  const div = bodyEl.parentElement;
+  if (!div || div.querySelector('.msgEditBtn')) return;
+  const btn = document.createElement('button');
+  btn.className = 'msgEditBtn';
+  btn.textContent = '✏️';
+  btn.title = 'Revisar esta mensagem manualmente';
+  btn.addEventListener('click', () => startEdit(bodyEl, msgId));
+  const who = div.querySelector('.who');
+  if (who) who.appendChild(btn);
+}
+
+function startEdit(bodyEl, msgId) {
+  const div = bodyEl.parentElement;
+  if (!div || div.querySelector('.msgEditor')) return;
+  const editor = document.createElement('div');
+  editor.className = 'msgEditor';
+  const ta = document.createElement('textarea');
+  ta.rows = 4;
+  ta.value = bodyEl.dataset.raw || '';
+  const btns = document.createElement('div');
+  btns.className = 'formBtns';
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'btn primary';
+  save.textContent = 'Salvar';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'btn';
+  cancel.textContent = 'Cancelar';
+  btns.appendChild(save);
+  btns.appendChild(cancel);
+  editor.appendChild(ta);
+  editor.appendChild(btns);
+  bodyEl.style.display = 'none';
+  div.appendChild(editor);
+  ta.focus();
+  cancel.addEventListener('click', () => { editor.remove(); bodyEl.style.display = ''; });
+  save.addEventListener('click', async () => {
+    const text = ta.value.trim();
+    if (!text) { toast('A mensagem não pode ficar vazia.'); return; }
+    const r = await fetch('/api/messages/' + msgId, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: text }),
+    });
+    if (!checkAuth(r)) return;
+    const j = await r.json().catch(() => ({}));
+    if (j.error) { toast(j.error); return; }
+    bodyEl.dataset.raw = j.content;
+    bodyEl.innerHTML = esc(j.content)
+      .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
+      .replace(/\n/g, '<br>');
+    editor.remove();
+    bodyEl.style.display = '';
+    toast('Mensagem revisada.');
+  });
 }
 
 // ---------- envio + streaming (compartilhado por enviar e regerar) ----------
@@ -1292,6 +1361,16 @@ async function consumeStream(res, typing) {
             $('messages').scrollTop = $('messages').scrollHeight;
           }
         } else if (obj.type === 'done') {
+          // Com o id da mensagem salva, liga o botão de revisão manual
+          // na bolha da resposta (e na sua bolha, se o servidor a informou).
+          if (obj.message_id && contentEl) enableEdit(contentEl, obj.message_id);
+          if (obj.user_message_id) {
+            const users = $('messages').querySelectorAll('.msg.user');
+            if (users.length) {
+              const ub = users[users.length - 1].querySelector('div:not(.who)');
+              if (ub) enableEdit(ub, obj.user_message_id);
+            }
+          }
           if (obj.finish === 'length' && contentEl) {
             const warn = document.createElement('div');
             warn.className = 'typing';

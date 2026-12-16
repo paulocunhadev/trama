@@ -210,11 +210,11 @@ async function handleChatStream(req, res, convId, user) {
 
   try {
     // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
-    const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
+    const { apiMessages, tokensUsed, userMsgId } = await memory.buildTurnMessages(
       convId, character, conv.user_name, userText, abort.signal, user.bio
     );
     // 2) Stream + polidor + salvamento + memória em segundo plano
-    await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
+    await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, { user_message_id: userMsgId });
   } catch (err) {
     console.error('[chat] erro:', err.message);
     if (!res.writableEnded) {
@@ -251,7 +251,7 @@ function isAbortError(err) {
  * envio normal quanto pelo "regerar". Se o cliente parar no meio (abort),
  * o parcial gerado é salvo para a história continuar de onde parou.
  */
-async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed) {
+async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}) {
   let full = '';
   try {
     const result = await nim.chatStream(apiMessages, {
@@ -292,6 +292,8 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed) {
         finish: result.finish || null,
         tokens: (result.usage && result.usage.total_tokens) || null,
         context_tokens: tokensUsed,
+        message_id: assistantMsgId,
+        ...doneMeta,
       });
       res.end();
     }
@@ -676,6 +678,30 @@ const server = http.createServer(async (req, res) => {
       });
       res.end(lines.join('\n'));
       return;
+    }
+
+    // PUT /api/messages/:id — revisão manual de uma mensagem (sua ou da personagem).
+    // Mesma regra de posse das conversas: dono apaga/edita a própria; órfãs, só admin.
+    const msgEditM = p.match(/^\/api\/messages\/(\d+)$/);
+    if (msgEditM && req.method === 'PUT') {
+      const msgId = Number(msgEditM[1]);
+      const msg = db.prepare(
+        'SELECT m.id, m.conversation_id, c.user_id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ?'
+      ).get(msgId);
+      if (!msg) return sendJson(res, 404, { error: 'Mensagem não encontrada.' });
+      const isOwner = msg.user_id !== null && msg.user_id === user.id;
+      if (!isOwner && !(msg.user_id === null && isAdmin)) {
+        return sendJson(res, 403, { error: 'Esta mensagem pertence a outra conta.' });
+      }
+      const body = await readBody(req);
+      const content = String(body.content || '').trim();
+      if (!content) return sendJson(res, 400, { error: 'A mensagem não pode ficar vazia.' });
+      if (content.length > 8000) return sendJson(res, 400, { error: 'Mensagem muito longa (máx. 8000 caracteres).' });
+      db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(content, msgId);
+      // Memória: o embedding antigo descreve o texto velho; remove e re-embedda best-effort.
+      db.prepare('DELETE FROM embeddings WHERE message_id = ?').run(msgId);
+      memory.embedAndStore(msg.conversation_id, msgId, content);
+      return sendJson(res, 200, { ok: true, content });
     }
 
     // DELETE /api/conversations/:id — apaga uma conversa (mensagens e memórias).

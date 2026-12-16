@@ -89,10 +89,11 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
 
   // 1) Salva a mensagem do usuário (exceto em "regerar": a última já está no banco)
   let embedPromise = Promise.resolve();
+  let userMsgId = null;
   if (!regen) {
     const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
       .run(conversationId, 'user', userText);
-    const userMsgId = Number(info.lastInsertRowid);
+    userMsgId = Number(info.lastInsertRowid);
     db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
     // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
     embedPromise = embedAndStore(conversationId, userMsgId, userText);
@@ -144,7 +145,7 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
     recent.reduce((acc, m) => acc + estimateTokens(m.content), 0);
   db.prepare('UPDATE conversations SET tokens_used = ? WHERE id = ?').run(tokensUsed, conversationId);
 
-  return { apiMessages, recentIds, tokensUsed, conv };
+  return { apiMessages, recentIds, tokensUsed, conv, userMsgId };
 }
 
 /** Salva a resposta do personagem no banco (síncrono e rápido). Retorna o id da mensagem. */
@@ -253,4 +254,4 @@ async function compact(conv, toCompact) {
   console.log(`[memory] conversa ${conv.id} compactada: ${toCompact.length} mensagens -> resumo (${facts.length} fatos novos).`);
 }
 
-module.exports = { buildTurnMessages, saveReply, processReplyMemory, estimateTokens, WINDOW_SIZE, MAX_CONTEXT_TOKENS };
+module.exports = { buildTurnMessages, saveReply, processReplyMemory, estimateTokens, embedAndStore, WINDOW_SIZE, MAX_CONTEXT_TOKENS };
