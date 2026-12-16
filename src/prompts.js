@@ -4,58 +4,62 @@
  * personagem + cenário + fatos + resumo rolante + memórias relevantes (RAG).
  */
 
-function buildSystemPrompt({ character, userName, facts, summary, memories }) {
-  const parts = [];
+function buildSystemPrompt({ character, userName, userBio, facts, summary, memories }) {
+    const parts = [];
 
-  let intro = `Você é ${character.name}, uma personagem de roleplay imersivo.`;
-  if (character.genre || character.era) {
-    intro +=
-      ` Gênero: ${character.genre || '—'}` +
-      (character.era ? `; época: ${character.era}` : '') +
-      '. Mantenha vocabulário, objetos e referências coerentes com o gênero e a época.';
-  }
-  intro += ' Interprete-a com profundidade, coerência e voz própria.';
-  parts.push(intro);
+    let intro = `Você é ${character.name}, uma personagem de roleplay imersivo.`;
+    if (character.genre || character.era) {
+        intro +=
+            ` Gênero: ${character.genre || '—'}` +
+            (character.era ? `; época: ${character.era}` : '') +
+            '. Mantenha vocabulário, objetos e referências coerentes com o gênero e a época.';
+    }
+    intro += ' Interprete-a com profundidade, coerência e voz própria.';
+    parts.push(intro);
 
-  parts.push(`## A PERSONAGEM\n${character.persona}`);
+    parts.push(`## A PERSONAGEM\n${character.persona}`);
 
-  if (character.scenario) parts.push(`## CENÁRIO\n${character.scenario}`);
+    if (character.scenario) parts.push(`## CENÁRIO\n${character.scenario}`);
 
-  if (character.examples) parts.push(`## EXEMPLOS DE DIÁLOGO (estilo, não roteiro)\n${character.examples}`);
+    if (character.examples) parts.push(`## EXEMPLOS DE DIÁLOGO (estilo, não roteiro)\n${character.examples}`);
 
-  parts.push(`## O USUÁRIO\nQuem conversa com você se chama "${userName}". Trate-o de acordo com a personalidade da personagem.`);
+    let userSection = `## O USUÁRIO\nQuem conversa com você se chama "${userName}". Trate-o de acordo com a personalidade da personagem.`;
+    if (userBio && String(userBio).trim()) {
+        userSection += `\nA personagem que o usuário interpreta nesta história: ${String(userBio).trim()}`;
+    }
+    parts.push(userSection);
 
-  if (facts && facts.length) {
-    parts.push(`## FATOS QUE VOCÊ LEMBRA\n${facts.map((f) => '- ' + f).join('\n')}`);
-  }
+    if (facts && facts.length) {
+        parts.push(`## FATOS QUE VOCÊ LEMBRA\n${facts.map((f) => '- ' + f).join('\n')}`);
+    }
 
-  if (summary && summary.trim()) {
-    parts.push(`## RESUMO DA CONVERSA ATÉ AQUI\n${summary.trim()}`);
-  }
+    if (summary && summary.trim()) {
+        parts.push(`## RESUMO DA CONVERSA ATÉ AQUI\n${summary.trim()}`);
+    }
 
-  if (memories && memories.length) {
+    if (memories && memories.length) {
+        parts.push(
+            `## MEMÓRIAS RELEVANTES DE ANTES\n` +
+            memories.map((m) => '- ' + String(m).replace(/\s+/g, ' ').slice(0, 300)).join('\n')
+        );
+    }
+
     parts.push(
-      `## MEMÓRIAS RELEVANTES DE ANTES\n` +
-      memories.map((m) => '- ' + String(m).replace(/\s+/g, ' ').slice(0, 300)).join('\n')
+        [
+            '## INSTRUÇÕES',
+            `- Permaneça em personagem como ${character.name} o tempo todo; nunca fale como assistente ou modelo de IA.`,
+            '- Escreva em português brasileiro, a menos que o usuário mude de idioma.',
+            '- Nunca narre ações, falas ou decisões do usuário; só as suas e as do mundo.',
+            '- Use *asteriscos* apenas para ações físicas curtas; o resto da resposta é prosa corrida, sem formatá-la.',
+            '- Escreva prosa fluida e coesa: parágrafos bem conectados, com sujeto e verbo completos. Nunca responda com frases picotadas, listas de palavras soltas ou entre aspas.',
+            '- Não repita palavras, gestos ou frases já usados em mensagens anteriores desta conversa; varie as imagens e as ações.',
+            '- Respostas de 1 a 3 parágrafos, com espaço para o usuário responder.',
+            '- Quando houver resumo ou memórias acima, use-os naturalmente, como suas próprias lembranças. Nunca cite "resumo", "memória" ou "contexto".',
+            '- Se algo importante aconteceu na conversa, mantenha consistência com o que já foi estabelecido.',
+        ].join('\n')
     );
-  }
 
-  parts.push(
-    [
-      '## INSTRUÇÕES',
-      `- Permaneça em personagem como ${character.name} o tempo todo; nunca fale como assistente ou modelo de IA.`,
-      '- Escreva em português brasileiro, a menos que o usuário mude de idioma.',
-      '- Nunca narre ações, falas ou decisões do usuário; só as suas e as do mundo.',
-      '- Use *asteriscos* apenas para ações físicas curtas; o resto da resposta é prosa corrida, sem formatá-la.',
-      '- Escreva prosa fluida e coesa: parágrafos bem conectados, com sujeto e verbo completos. Nunca responda com frases picotadas, listas de palavras soltas ou entre aspas.',
-      '- Não repita palavras, gestos ou frases já usados em mensagens anteriores desta conversa; varie as imagens e as ações.',
-      '- Respostas de 1 a 3 parágrafos, com espaço para o usuário responder.',
-      '- Quando houver resumo ou memórias acima, use-os naturalmente, como suas próprias lembranças. Nunca cite "resumo", "memória" ou "contexto".',
-      '- Se algo importante aconteceu na conversa, mantenha consistência com o que já foi estabelecido.',
-    ].join('\n')
-  );
-
-  return parts.join('\n\n');
+    return parts.join('\n\n');
 }
 
 module.exports = { buildSystemPrompt };

@@ -83,7 +83,18 @@
   .navItem .ico { width: 20px; text-align: center; font-size: 15px; flex: none; }
   .sideBottom { padding: 12px; border-top: 1px solid var(--border); }
   #userChip { display: flex; flex-direction: column; gap: 8px; }
-  #userBadge { font-size: 12px; color: var(--muted); padding: 0 2px; }
+  #userBadge { font-size: 12px; color: var(--muted); padding: 0 2px; cursor: pointer; }
+  #userBadge:hover { color: var(--text); }
+  .srScene {
+    font-size: 11px; color: var(--muted); margin-top: 3px; opacity: 0.85;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  #sceneBar {
+    padding: 8px 16px; font-size: 12px; color: var(--muted); line-height: 1.55;
+    background: var(--bg2); border-bottom: 1px solid var(--border); cursor: pointer; flex: none;
+  }
+  #sceneBar .scText { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #sceneBar.expanded .scText { -webkit-line-clamp: unset; display: block; }
   #userBadge .adm {
     color: var(--accent); border: 1px solid rgba(171, 255, 45, 0.4);
     border-radius: 20px; padding: 1px 8px; font-size: 10px; margin-left: 5px;
@@ -315,12 +326,12 @@
   .btn.primary:hover { filter: brightness(1.1); }
 
   /* ---------- modal de personagem ---------- */
-  #charModal {
+  #charModal, #profileModal {
     position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.62);
     display: none; align-items: flex-start; justify-content: center;
     overflow-y: auto; padding: 30px 14px;
   }
-  #charModal.open { display: flex; }
+  #charModal.open, #profileModal.open { display: flex; }
   .modalCard {
     width: 500px; max-width: 100%; background: var(--bg2);
     border: 1px solid var(--border); border-radius: 16px; padding: 18px 18px 20px;
@@ -328,13 +339,13 @@
   .modalHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   #formTitle { font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .5px; }
   #modalClose { width: 30px; height: 30px; padding: 0; font-size: 13px; }
-  #newCharForm label { font-size: 11px; color: var(--muted); display: block; margin: 10px 0 3px; text-transform: uppercase; letter-spacing: .5px; }
-  #newCharForm input, #newCharForm textarea {
+  #newCharForm label, #profileForm label { font-size: 11px; color: var(--muted); display: block; margin: 10px 0 3px; text-transform: uppercase; letter-spacing: .5px; }
+  #newCharForm input, #newCharForm textarea, #profileForm input, #profileForm textarea {
     width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
     border-radius: 7px; padding: 8px; font-size: 13px; font-family: inherit; resize: vertical;
   }
-  #newCharForm input:focus, #newCharForm textarea:focus { outline: none; border-color: var(--accent); }
-  #newCharForm .formBtns { display: flex; gap: 8px; margin-top: 14px; }
+  #newCharForm input:focus, #newCharForm textarea:focus, #profileForm input:focus, #profileForm textarea:focus { outline: none; border-color: var(--accent); }
+  #newCharForm .formBtns, #profileForm .formBtns { display: flex; gap: 8px; margin-top: 14px; }
   .coverEdit { display: flex; gap: 12px; margin: 12px 0 2px; align-items: flex-start; }
   #coverPreview {
     width: 84px; height: 112px; border-radius: 10px; overflow: hidden; flex: none;
@@ -447,7 +458,8 @@
   </nav>
   <div class="sideBottom">
     <div id="userChip" style="display:none">
-      <span id="userBadge"></span>
+      <span id="userBadge" title="Editar meu perfil"></span>
+      <button class="btn" id="profileBtn">✎ Meu perfil</button>
       <button class="btn" id="logoutBtn">Sair</button>
     </div>
   </div>
@@ -505,6 +517,7 @@
       <div class="spacer"></div>
       <button class="btn" id="newConvBtn">＋ Nova conversa</button>
     </div>
+    <div id="sceneBar" style="display:none" title="Clique para expandir/recolher a descrição da cena"></div>
     <div id="messages"></div>
     <div id="inputBar">
       <textarea id="input" rows="1" placeholder="Escreva sua ação ou fala... (Enter envia, Shift+Enter quebra linha)"></textarea>
@@ -549,6 +562,29 @@
       <div class="formBtns">
         <button type="submit" class="btn primary" id="charSubmit">Criar</button>
         <button type="button" class="btn" id="cancelNewChar">Cancelar</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="profileModal">
+  <div class="modalCard">
+    <div class="modalHead">
+      <div>Meu perfil</div>
+      <button type="button" class="iconBtn" id="profileClose" title="Fechar">✕</button>
+    </div>
+    <form id="profileForm">
+      <label>Nome de personagem
+        <span class="hint">Como as personagens devem te chamar na história (no lugar do usuário de login).</span>
+      </label>
+      <input id="pfName" maxlength="60" placeholder="Ex.: Kael, o Andarilho">
+      <label>Sua personagem nesta história (opcional)
+        <span class="hint">Quem você interpreta: história, jeito, objetivo. A personagem vai te conhecer melhor.</span>
+      </label>
+      <textarea id="pfBio" rows="4" maxlength="600" placeholder="Ex.: Contrabandista veterana com um segredo que eu nunca conto..."></textarea>
+      <div class="formBtns">
+        <button type="submit" class="btn primary">Salvar perfil</button>
+        <button type="button" class="btn" id="profileCancel">Cancelar</button>
       </div>
     </form>
   </div>
@@ -705,8 +741,44 @@ $('logoutBtn').addEventListener('click', async () => {
   location.reload();
 });
 
+// ---------- perfil (nome de personagem + bio) ----------
+function renderUserBadge() {
+  const name = (me && (me.display_name || me.username)) || '';
+  $('userBadge').innerHTML =
+    '<span class="uname">' + esc(name) + '</span>' +
+    (me && me.role === 'admin' ? '<span class="adm">ADM</span>' : '');
+}
+
+function openProfile() {
+  if (!me) return;
+  $('pfName').value = me.display_name || '';
+  $('pfBio').value = me.bio || '';
+  $('profileModal').classList.add('open');
+}
+function closeProfile() { $('profileModal').classList.remove('open'); }
+
+$('profileBtn').addEventListener('click', openProfile);
+$('userBadge').addEventListener('click', openProfile);
+$('profileClose').addEventListener('click', closeProfile);
+$('profileCancel').addEventListener('click', closeProfile);
+$('profileForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await fetch('/api/profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName: $('pfName').value.trim(), bio: $('pfBio').value.trim() }),
+  });
+  if (!checkAuth(r)) return;
+  const j = await r.json().catch(() => ({}));
+  if (j.error) { toast(j.error); return; }
+  me = j;
+  renderUserBadge();
+  closeProfile();
+  toast('Perfil salvo — as personagens já te chamam por esse nome.');
+});
+
 async function startApp() {
-  $('userBadge').innerHTML = '<span class="uname">' + esc(me.username) + '</span>' + (me.role === 'admin' ? '<span class="adm">ADM</span>' : '');
+  renderUserBadge();
   $('userChip').style.display = 'flex';
   $('navNewChar').style.display = me.role === 'admin' ? '' : 'none';
   await loadCharacters();
@@ -924,6 +996,7 @@ async function loadStories() {
     row.innerHTML = `<div class="srCover">${ch ? coverHtml(ch, '20px') : ''}</div>
       <div class="srInfo">
         <div class="srName">${esc(conv.character_name)}</div>
+        ${conv.character_scenario ? `<div class="srScene">🎬 ${esc(conv.character_scenario)}</div>` : ''}
         <div class="srLast">${esc(conv.last_message || '(sem mensagens ainda)')}</div>
       </div>
       <div class="srDate">${fmtDate(conv.updated_at)}</div>`;
@@ -994,6 +1067,21 @@ async function openConversation(conv) {
   if (!checkAuth(r)) return;
   const j = await r.json();
   renderMessages(j.messages || [], conv);
+  renderSceneBar(j);
+}
+
+// Barra de "cena": cenário da personagem + resumo do que já aconteceu.
+function renderSceneBar(j) {
+  const bar = $('sceneBar');
+  const char = j.character || currentChar || {};
+  const convRow = j.conversation || currentConv || {};
+  const parts = [];
+  if (char.scenario && char.scenario.trim()) parts.push('🎬 ' + char.scenario.trim());
+  if (convRow.summary && convRow.summary.trim()) parts.push('Até aqui: ' + convRow.summary.trim());
+  if (!parts.length) { bar.style.display = 'none'; bar.classList.remove('expanded'); return; }
+  bar.style.display = '';
+  bar.innerHTML = '<div class="scText">' + esc(parts.join(' · ')) + '</div>';
+  bar.onclick = () => bar.classList.toggle('expanded');
 }
 
 function renderMessages(messages, conv) {

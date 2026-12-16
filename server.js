@@ -160,6 +160,7 @@ const qCharacters = db.prepare(`
 const qCharacter = db.prepare('SELECT * FROM characters WHERE id = ?');
 const qConvList = db.prepare(`
   SELECT c.*, ch.name AS character_name, ch.tagline AS character_tagline, ch.cover_image AS character_cover,
+         ch.scenario AS character_scenario,
          (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message
   FROM conversations c JOIN characters ch ON ch.id = c.character_id
   WHERE (? IS NULL OR c.character_id = ?)
@@ -223,7 +224,7 @@ async function handleChatStream(req, res, convId, user) {
   try {
     // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
     const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
-      convId, character, conv.user_name, userText, abort.signal
+      convId, character, conv.user_name, userText, abort.signal, user.bio
     );
 
     // 2) Streaming da resposta
@@ -389,6 +390,19 @@ const server = http.createServer(async (req, res) => {
     if (!user) return sendJson(res, 401, { error: 'Não autenticado.' });
     const isAdmin = user.role === 'admin';
 
+    // PUT /api/profile — customiza o perfil: nome de personagem (como a
+    // personagem te chama) e bio (quem você interpreta na história).
+    if (p === '/api/profile' && req.method === 'PUT') {
+      const body = await readBody(req);
+      const displayName = String(body.displayName || '').trim().slice(0, 60);
+      const bio = String(body.bio || '').trim().slice(0, 600);
+      db.prepare('UPDATE users SET display_name = ?, bio = ? WHERE id = ?').run(displayName, bio, user.id);
+      // sincroniza o nome nas suas conversas — é ele que o prompt usa
+      db.prepare('UPDATE conversations SET user_name = ? WHERE user_id = ?')
+        .run(displayName || user.username, user.id);
+      return sendJson(res, 200, { id: user.id, username: user.username, role: user.role, display_name: displayName, bio });
+    }
+
     if (p === '/api/models' && req.method === 'GET') {
       return sendJson(res, 200, { models: await nim.listModels() });
     }
@@ -498,7 +512,7 @@ const server = http.createServer(async (req, res) => {
       if (!character) return sendJson(res, 400, { error: 'characterId inválido.' });
 
       const info = db.prepare('INSERT INTO conversations (character_id, user_name, user_id) VALUES (?, ?, ?)')
-        .run(characterId, user.username, user.id);
+        .run(characterId, String(user.display_name || '').trim() || user.username, user.id);
       const convId = Number(info.lastInsertRowid);
 
       // Saudação inicial da personagem

@@ -58,7 +58,7 @@ function getUserBySession(db, req) {
   const token = parseCookies(req)[COOKIE_NAME];
   if (!token) return null;
   const row = db.prepare(
-    `SELECT u.id, u.username, u.role
+    `SELECT u.id, u.username, u.role, u.display_name, u.bio
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token = ? AND s.expires_at > ?`
   ).get(token, Date.now());

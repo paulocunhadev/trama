@@ -104,6 +104,11 @@ if (!cols.includes('cover_image')) db.exec("ALTER TABLE characters ADD COLUMN co
 const convCols = db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name);
 if (!convCols.includes('user_id')) db.exec('ALTER TABLE conversations ADD COLUMN user_id INTEGER REFERENCES users(id)');
 
+// ---------- Migração: perfil do usuário (nome de personagem + bio) ----------
+const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userCols.includes('display_name')) db.exec("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''");
+if (!userCols.includes('bio')) db.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''");
+
 // Sessões expiradas não precisam sobreviver ao reinício
 db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
 

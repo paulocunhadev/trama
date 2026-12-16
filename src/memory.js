@@ -83,7 +83,7 @@ function searchMemories(conversationId, queryVec, excludeMessageIds, k) {
  *  - recupera fatos, resumo e memórias relevantes
  *  - devolve o array de mensagens pronto para a API
  */
-async function buildTurnMessages(conversationId, character, userName, userText, signal) {
+async function buildTurnMessages(conversationId, character, userName, userText, signal, userBio) {
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
   if (!conv) throw Object.assign(new Error('Conversa não encontrada.'), { status: 404 });
 
@@ -125,6 +125,7 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
   const systemPrompt = buildSystemPrompt({
     character,
     userName,
+    userBio,
     facts,
     summary: conv.summary,
     memories: memories.map((m) => m.text),
