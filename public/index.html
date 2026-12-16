@@ -254,6 +254,11 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .srDate { font-size: 11px; color: var(--muted); flex: none; }
+  .srDel {
+    flex: none; background: none; border: 1px solid var(--border); border-radius: 8px;
+    color: var(--muted); font-size: 13px; padding: 5px 8px; cursor: pointer; line-height: 1;
+  }
+  .srDel:hover { border-color: #e05c5c; color: #e05c5c; }
   .emptyNote { color: var(--muted); font-size: 13px; padding: 18px 4px; line-height: 1.6; }
 
   /* ---------- chat ---------- */
@@ -923,6 +928,23 @@ async function loadStories() {
       </div>
       <div class="srDate">${fmtDate(conv.updated_at)}</div>`;
     row.addEventListener('click', () => resumeConversation(conv, ch));
+    const del = document.createElement('button');
+    del.className = 'srDel';
+    del.textContent = '🗑';
+    del.title = 'Excluir esta história';
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Excluir a história com ${conv.character_name}?\nAs mensagens e memórias desta conversa serão apagadas para sempre.`)) return;
+      const r = await fetch(`/api/conversations/${conv.id}`, { method: 'DELETE' });
+      if (!checkAuth(r)) return;
+      const j = await r.json().catch(() => ({}));
+      if (j.error) { toast(j.error); return; }
+      if (currentConv && currentConv.id === conv.id) { currentConv = null; currentChar = null; }
+      toast('História excluída.');
+      showView('stories');
+      loadStories();
+    });
+    row.appendChild(del);
     box.appendChild(row);
   }
 }

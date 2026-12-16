@@ -526,6 +526,24 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // DELETE /api/conversations/:id — apaga uma conversa (mensagens e memórias).
+    // Dono apaga a própria; conversas antigas sem dono (user_id NULL) só o admin.
+    const convDel = p.match(/^\/api\/conversations\/(\d+)$/);
+    if (convDel && req.method === 'DELETE') {
+      const convId = Number(convDel[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      const isOwner = conv.user_id !== null && conv.user_id === user.id;
+      if (!isOwner && !(conv.user_id === null && isAdmin)) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      // embeddings e facts não têm FK: apaga na mão; messages cai em cascata.
+      db.prepare('DELETE FROM embeddings WHERE conversation_id = ?').run(convId);
+      db.prepare('DELETE FROM facts WHERE conversation_id = ?').run(convId);
+      db.prepare('DELETE FROM conversations WHERE id = ?').run(convId);
+      return sendJson(res, 200, { ok: true, deleted: convId });
+    }
+
     sendJson(res, 404, { error: 'rota não encontrada' });
   } catch (err) {
     console.error('[server] erro:', err);
