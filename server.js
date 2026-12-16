@@ -154,7 +154,8 @@ function setCover(res, charId, dataUrl) {
 const qCharacters = db.prepare(`
   SELECT ch.*,
          (SELECT COUNT(*) FROM messages m JOIN conversations cv ON cv.id = m.conversation_id
-           WHERE cv.character_id = ch.id) AS message_count
+           WHERE cv.character_id = ch.id) AS message_count,
+         EXISTS(SELECT 1 FROM favorites f WHERE f.character_id = ch.id AND f.user_id = ?) AS favorite
   FROM characters ch ORDER BY ch.id
 `);
 const qCharacter = db.prepare('SELECT * FROM characters WHERE id = ?');
@@ -442,7 +443,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/characters' && req.method === 'GET') {
-      return sendJson(res, 200, { characters: qCharacters.all() });
+      return sendJson(res, 200, { characters: qCharacters.all(user.id) });
+    }
+
+    // POST /api/characters/:id/favorite — alterna⭐ (favorito por conta)
+    const favM = p.match(/^\/api\/characters\/(\d+)\/favorite$/);
+    if (favM && req.method === 'POST') {
+      const charId = Number(favM[1]);
+      if (!qCharacter.get(charId)) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      const exists = db.prepare('SELECT 1 AS x FROM favorites WHERE user_id = ? AND character_id = ?').get(user.id, charId);
+      if (exists) {
+        db.prepare('DELETE FROM favorites WHERE user_id = ? AND character_id = ?').run(user.id, charId);
+        return sendJson(res, 200, { favorite: false });
+      }
+      db.prepare('INSERT INTO favorites (user_id, character_id) VALUES (?, ?)').run(user.id, charId);
+      return sendJson(res, 200, { favorite: true });
     }
 
     if (p === '/api/characters' && req.method === 'POST') {
@@ -607,6 +622,47 @@ const server = http.createServer(async (req, res) => {
         await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
       } catch (err) {
         console.error('[regen] erro:', err.message);
+        if (!res.writableEnded) {
+          sse({ type: 'error', message: err.message || 'Erro interno.' });
+          res.end();
+        }
+      }
+      return;
+    }
+
+    // POST /api/conversations/:id/refrom — "refazer a partir daqui":
+    // apaga o que vem depois de uma mensagem do usuário e regera a história
+    // a partir daquele ponto (como regerar, mas ancorado numa mensagem qualquer).
+    const refromM = p.match(/^\/api\/conversations\/(\d+)\/refrom$/);
+    if (refromM && req.method === 'POST') {
+      const convId = Number(refromM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const character = qCharacter.get(conv.character_id);
+      if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      const body = await readBody(req);
+      const msgId = Number(body.message_id);
+      const msg = db.prepare('SELECT id, role, content FROM messages WHERE id = ? AND conversation_id = ?').get(msgId, convId);
+      if (!msg || msg.role !== 'user') {
+        return sendJson(res, 400, { error: 'Escolha uma mensagem sua para refazer a história a partir dela.' });
+      }
+      // Remove o que vem depois (mensagens + embeddings deles).
+      const later = db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND id > ?').all(convId, msgId);
+      for (const m of later) db.prepare('DELETE FROM embeddings WHERE message_id = ?').run(m.id);
+      db.prepare('DELETE FROM messages WHERE conversation_id = ? AND id > ?').run(convId, msgId);
+      db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(convId);
+
+      const { sse, abort } = openSse(req, res);
+      try {
+        const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
+          convId, character, conv.user_name, msg.content, abort.signal, user.bio, true
+        );
+        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
+      } catch (err) {
+        console.error('[refrom] erro:', err.message);
         if (!res.writableEnded) {
           sse({ type: 'error', message: err.message || 'Erro interno.' });
           res.end();

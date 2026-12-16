@@ -17,6 +17,21 @@
     --user-bubble: #21381f;
     --danger: #f85149;
   }
+  /* Tema claro — sobrescreve as variáveis do tema escuro */
+  body.light {
+    --bg: #f4f6f8;
+    --bg2: #ffffff;
+    --bg3: #e9edf1;
+    --border: #d3d9e0;
+    --text: #1a202c;
+    --muted: #5a6472;
+    --accent: #557c1f;
+    --accent-dim: rgba(85, 124, 31, 0.12);
+    --user-bubble: #dcefd2;
+    --danger: #c0392b;
+  }
+  body.light .iconBtn { background: rgba(255,255,255,.85); }
+  body.light #micBtn.rec { background: #c0392b; color: #fff; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   @supports (height: 100dvh) { html, body { height: 100dvh; } }
@@ -227,6 +242,10 @@
   }
   .iconBtn:hover { color: var(--accent); border-color: var(--accent); }
   .iconBtn.danger:hover { color: var(--danger); border-color: var(--danger); }
+  .scTop .fav { margin-left: auto; }
+  .fav { opacity: 0.55; }
+  .fav:hover { opacity: 1; }
+  .fav.on { opacity: 1; }
 
   /* ---------- lista ---------- */
   .storyList { display: flex; flex-direction: column; gap: 8px; }
@@ -265,6 +284,7 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .srDate { font-size: 11px; color: var(--muted); flex: none; }
+  .srTok { font-size: 10px; color: var(--muted); opacity: .75; margin-top: 3px; }
   .srDel {
     flex: none; background: none; border: 1px solid var(--border); border-radius: 8px;
     color: var(--muted); font-size: 13px; padding: 5px 8px; cursor: pointer; line-height: 1;
@@ -317,6 +337,8 @@
     background: var(--accent); color: #0d1117; font-weight: 700; border: none; cursor: pointer;
   }
   #inputBar button:disabled { opacity: .4; cursor: not-allowed; }
+  #micBtn { background: var(--bg3); color: var(--text); }
+  #micBtn.rec { background: var(--danger); color: #fff; }
 
   /* ---------- views ---------- */
   #viewExplore { flex: 1; overflow-y: auto; min-height: 0; }
@@ -332,12 +354,15 @@
   .btn.primary:hover { filter: brightness(1.1); }
 
   /* ---------- modal de personagem ---------- */
-  #charModal, #profileModal, #memModal {
+  #charModal, #profileModal, #memModal, #infoModal {
     position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.62);
     display: none; align-items: flex-start; justify-content: center;
     overflow-y: auto; padding: 30px 14px;
   }
-  #charModal.open, #profileModal.open, #memModal.open { display: flex; }
+  #charModal.open, #profileModal.open, #memModal.open, #infoModal.open { display: flex; }
+  .infoBody { margin-top: 10px; font-size: 13px; line-height: 1.65; color: var(--text); }
+  .infoBody .infoLabel { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin: 12px 0 3px; }
+  .infoBody .infoText { white-space: pre-wrap; }
   .modalCard {
     width: 500px; max-width: 100%; background: var(--bg2);
     border: 1px solid var(--border); border-radius: 16px; padding: 18px 18px 20px;
@@ -476,6 +501,7 @@
     <button class="navItem" id="navNewChar" style="display:none"><span class="ico">＋</span> Novo personagem</button>
   </nav>
   <div class="sideBottom">
+    <button class="btn" id="themeBtn" title="Alternar tema claro/escuro">☀️ Tema claro</button>
     <div id="userChip" style="display:none">
       <span id="userBadge" title="Editar meu perfil"></span>
       <button class="btn" id="backupBtn" style="display:none" title="Baixar cópia do banco de dados">💾 Backup</button>
@@ -536,6 +562,8 @@
         <div class="sub" id="hdrTag"></div>
       </div>
       <div class="spacer"></div>
+      <button class="btn" id="infoBtn" title="Ver a descrição do personagem">📜</button>
+      <button class="btn" id="ttsBtn" title="Ler respostas em voz alta">🔇</button>
       <button class="btn" id="memBtn" title="O que a personagem lembra">🧠</button>
       <button class="btn" id="exportBtn" title="Exportar conversa em .txt">⇩</button>
       <button class="btn" id="newConvBtn">＋ Nova conversa</button>
@@ -544,6 +572,7 @@
     <div id="messages"></div>
     <div id="inputBar">
       <textarea id="input" rows="1" placeholder="Escreva sua ação ou fala... (Enter envia, Shift+Enter quebra linha)"></textarea>
+      <button id="micBtn" title="Falar com o microfone">🎤</button>
       <button id="sendBtn" title="Enviar">➤</button>
       <button id="stopBtn" style="display:none" title="Parar a resposta">⏹</button>
     </div>
@@ -632,6 +661,16 @@
         <button type="submit" class="btn primary">Salvar resumo</button>
       </div>
     </form>
+  </div>
+</div>
+
+<div id="infoModal">
+  <div class="modalCard">
+    <div class="modalHead">
+      <div id="infoTitle">📜 Personagem</div>
+      <button type="button" class="iconBtn" id="infoClose" title="Fechar">✕</button>
+    </div>
+    <div id="infoBody" class="infoBody"></div>
   </div>
 </div>
 
@@ -893,6 +932,87 @@ $('exportBtn').addEventListener('click', async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 });
 
+// ---------- tema claro/escuro ----------
+function applyTheme(t) {
+  document.body.classList.toggle('light', t === 'light');
+  $('themeBtn').textContent = t === 'light' ? '🌙 Tema escuro' : '☀️ Tema claro';
+  try { localStorage.setItem('trama-theme', t); } catch (e) {}
+}
+(function initTheme() {
+  let t = 'dark';
+  try { t = localStorage.getItem('trama-theme') || 'dark'; } catch (e) {}
+  applyTheme(t);
+})();
+$('themeBtn').addEventListener('click', () => applyTheme(document.body.classList.contains('light') ? 'dark' : 'light'));
+
+// ---------- descrição do personagem na conversa ----------
+function openCharInfo() {
+  if (!currentChar) { toast('Nenhum personagem em conversa.'); return; }
+  const c = currentChar;
+  $('infoTitle').textContent = '📜 ' + c.name;
+  const rows = [];
+  if (c.tagline) rows.push(['Tagline', c.tagline]);
+  const ge = [c.genre, c.era].filter(Boolean).join(' · ');
+  if (ge) rows.push(['Gênero / época', ge]);
+  if (c.scenario) rows.push(['Cena', c.scenario]);
+  if (c.persona) rows.push(['Personalidade', c.persona]);
+  $('infoBody').innerHTML = rows.map(([l, v]) =>
+    `<div class="infoLabel">${esc(l)}</div><div class="infoText">${esc(v)}</div>`).join('');
+  $('infoModal').classList.add('open');
+}
+$('infoBtn').addEventListener('click', openCharInfo);
+$('infoClose').addEventListener('click', () => $('infoModal').classList.remove('open'));
+
+// ---------- voz: ler respostas em voz alta ----------
+let ttsOn = false;
+try { ttsOn = localStorage.getItem('trama-tts') === 'on'; } catch (e) {}
+function refreshTtsBtn() { $('ttsBtn').textContent = ttsOn ? '🔊' : '🔇'; }
+refreshTtsBtn();
+$('ttsBtn').addEventListener('click', () => {
+  ttsOn = !ttsOn;
+  try { localStorage.setItem('trama-tts', ttsOn ? 'on' : 'off'); } catch (e) {}
+  refreshTtsBtn();
+  if (!ttsOn && 'speechSynthesis' in window) speechSynthesis.cancel();
+});
+function speakText(text) {
+  if (!('speechSynthesis' in window)) return;
+  const clean = String(text || '').replace(/\*/g, '').trim();
+  if (!clean) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(clean);
+  u.lang = 'pt-BR';
+  const v = speechSynthesis.getVoices().find((x) => (x.lang || '').toLowerCase().startsWith('pt'));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+
+// ---------- voz: entrada pelo microfone ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recog = null;
+if (!SR) {
+  $('micBtn').style.display = 'none';
+} else {
+  $('micBtn').addEventListener('click', () => {
+    const btn = $('micBtn');
+    if (recog) { recog.stop(); return; }
+    recog = new SR();
+    recog.lang = 'pt-BR';
+    recog.interimResults = false;
+    recog.maxAlternatives = 1;
+    recog.onresult = (e) => {
+      const t = e.results[0][0].transcript;
+      const input = $('input');
+      input.value = (input.value ? input.value + ' ' : '') + t;
+      input.focus();
+    };
+    recog.onend = () => { recog = null; btn.classList.remove('rec'); btn.textContent = '🎤'; };
+    recog.onerror = () => { toast('Não consegui usar o microfone.'); };
+    recog.start();
+    btn.classList.add('rec');
+    btn.textContent = '🔴';
+  });
+}
+
 async function startApp() {
   renderUserBadge();
   $('userChip').style.display = 'flex';
@@ -1009,7 +1129,10 @@ function renderFeatured() {
 // ---------- grade / lista ----------
 function renderCharArea() {
   const area = $('charArea');
-  const shown = characters.filter((c) => !genreFilter || c.genre === genreFilter);
+  const shown = characters
+    .filter((c) => !genreFilter || c.genre === genreFilter)
+    .slice()
+    .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0));
   const isAdmin = me && me.role === 'admin';
   area.innerHTML = '';
   if (!shown.length) {
@@ -1042,7 +1165,9 @@ function gridCardHtml(c, isAdmin) {
     <div class="scCover">
       ${coverHtml(c)}
       <div class="scShade"></div>
-      <div class="scTop">${c.genre ? `<span class="scBadge genre">${esc(c.genre)}</span>` : ''}</div>
+      <div class="scTop">${c.genre ? `<span class="scBadge genre">${esc(c.genre)}</span>` : ''}
+        <button class="iconBtn fav${c.favorite ? ' on' : ''}" data-act="fav" data-id="${c.id}" title="${c.favorite ? 'Remover dos favoritos' : 'Favoritar'}">⭐</button>
+      </div>
       <div class="scBottom">
         <div class="scTitle">${esc(c.name)}</div>
         <div class="scSub">${esc(c.tagline || String(c.persona).slice(0, 90))}</div>
@@ -1061,6 +1186,7 @@ function listRowHtml(c, isAdmin) {
       <div class="lrMeta">${[c.genre, c.era].filter(Boolean).map(esc).join(' · ')}${c.tagline ? ' — ' + esc(c.tagline) : ''}</div>
     </div>
     <div class="lrMsgs">▶ ${c.message_count || 0}</div>
+    <button class="iconBtn fav${c.favorite ? ' on' : ''}" data-act="fav" data-id="${c.id}" title="${c.favorite ? 'Remover dos favoritos' : 'Favoritar'}">⭐</button>
     ${isAdmin ? adminActionsHtml(c) : ''}
   </div>`;
 }
@@ -1074,6 +1200,7 @@ $('charArea').addEventListener('click', (e) => {
     if (actBtn.dataset.act === 'edit') openCharModal('edit', c);
     else if (actBtn.dataset.act === 'del') deleteCharacter(c);
     else if (actBtn.dataset.act === 'remix') openCharModal('remix', c);
+    else if (actBtn.dataset.act === 'fav') toggleFavorite(c);
     return;
   }
   const card = e.target.closest('[data-id]');
@@ -1131,7 +1258,7 @@ function renderStories() {
         ${conv.character_scenario ? `<div class="srScene">🎬 ${esc(conv.character_scenario)}</div>` : ''}
         <div class="srLast">${esc(conv.last_message || '(sem mensagens ainda)')}</div>
       </div>
-      <div class="srDate">${fmtDate(conv.updated_at)}</div>`;
+      <div class="srDate">${fmtDate(conv.updated_at)}${conv.tokens_used ? `<div class="srTok">🧠 ${conv.tokens_used} tok</div>` : ''}</div>`;
     row.addEventListener('click', () => resumeConversation(conv, ch));
     const ren = document.createElement('button');
     ren.className = 'srRen';
@@ -1288,6 +1415,7 @@ function addBubble(role, content, conv, msgId, createdAt) {
 function enableEdit(bodyEl, msgId) {
   const div = bodyEl.parentElement;
   if (!div || div.querySelector('.msgEditBtn')) return;
+  div.dataset.msgId = msgId;
   const btn = document.createElement('button');
   btn.className = 'msgEditBtn';
   btn.textContent = '✏️';
@@ -1295,6 +1423,15 @@ function enableEdit(bodyEl, msgId) {
   btn.addEventListener('click', () => startEdit(bodyEl, msgId));
   const who = div.querySelector('.who');
   if (who) who.appendChild(btn);
+  // Nas mensagens do usuário, também oferece "refazer a partir daqui".
+  if (div.classList.contains('user')) {
+    const rb = document.createElement('button');
+    rb.className = 'msgEditBtn';
+    rb.textContent = '↩️';
+    rb.title = 'Refazer a história a partir desta mensagem';
+    rb.addEventListener('click', () => refromFrom(msgId));
+    if (who) who.appendChild(rb);
+  }
 }
 
 function startEdit(bodyEl, msgId) {
@@ -1386,6 +1523,7 @@ async function consumeStream(res, typing) {
           if (!contentEl) {
             typing.remove();
             contentEl = addBubble('assistant', '', currentConv);
+            if ('speechSynthesis' in window) speechSynthesis.cancel();
           }
           contentEl.dataset.raw = (contentEl.dataset.raw || '') + obj.text;
           contentEl.innerHTML = esc(contentEl.dataset.raw)
@@ -1418,6 +1556,7 @@ async function consumeStream(res, typing) {
               if (ub) enableEdit(ub, obj.user_message_id);
             }
           }
+          if (ttsOn && contentEl) speakText(contentEl.dataset.raw);
           if (obj.finish === 'length' && contentEl) {
             const warn = document.createElement('div');
             warn.className = 'typing';
@@ -1559,6 +1698,55 @@ async function regenerate() {
 }
 
 $('stopBtn').addEventListener('click', () => { if (activeAbort) activeAbort.abort(); });
+
+// "Refazer a partir daqui": apaga na tela (e no servidor) o que vem depois
+// de uma mensagem do usuário e regera a história a partir daquele ponto.
+async function refromFrom(msgId) {
+  if (streaming || !currentConv) return;
+  if (!confirm('Apagar as mensagens seguintes e refazer a história a partir daqui?')) return;
+  setStreamingUI(true);
+  const box = $('messages');
+  const anchor = box.querySelector(`.msg.user[data-msgId="${msgId}"]`);
+  if (anchor) {
+    const all = [...box.children];
+    const idx = all.findIndex((n) => n === anchor);
+    for (let i = idx + 1; i < all.length; i++) all[i].remove();
+  }
+  const typing = document.createElement('div');
+  typing.className = 'typing';
+  typing.textContent = (currentChar ? currentChar.name : 'A personagem') + ' está reescrevendo a história';
+  box.appendChild(typing);
+  box.scrollTop = box.scrollHeight;
+
+  activeAbort = new AbortController();
+  try {
+    const res = await fetch(`/api/conversations/${currentConv.id}/refrom`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_id: msgId }),
+      signal: activeAbort.signal,
+    });
+    if (!checkAuth(res)) return;
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || ('HTTP ' + res.status));
+    }
+    await consumeStream(res, typing);
+  } catch (err) {
+    typing.remove();
+    if (err.name === 'AbortError') abortNote();
+    else {
+      const div = document.createElement('div');
+      div.className = 'msg error';
+      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      $('messages').appendChild(div);
+    }
+  } finally {
+    activeAbort = null;
+    setStreamingUI(false);
+    $('input').focus();
+  }
+}
 
 // ---------- modal de personagem (criar / editar / remixar) ----------
 function openCharModal(mode, c) {
@@ -1723,6 +1911,16 @@ async function deleteCharacter(c) {
     showView('explore');
   }
   await loadCharacters();
+}
+
+async function toggleFavorite(c) {
+  const r = await fetch('/api/characters/' + c.id + '/favorite', { method: 'POST' });
+  if (!checkAuth(r)) return;
+  const j = await r.json().catch(() => ({}));
+  if (j.error) { toast(j.error); return; }
+  c.favorite = j.favorite ? 1 : 0;
+  renderCharArea();
+  toast(j.favorite ? 'Adicionado aos favoritos.' : 'Removido dos favoritos.');
 }
 
 $('newConvBtn').addEventListener('click', newConversation);
