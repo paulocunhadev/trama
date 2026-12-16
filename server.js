@@ -205,7 +205,27 @@ async function handleChatStream(req, res, convId, user) {
   if (!userText) return sendJson(res, 400, { error: 'Mensagem vazia.' });
   if (userText.length > 8000) return sendJson(res, 400, { error: 'Mensagem muito longa (máx. 8000 caracteres).' });
 
-  // Prepara headers SSE
+  // Prepara headers SSE + controle de abort (desconexão do cliente)
+  const { sse, abort } = openSse(req, res);
+
+  try {
+    // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
+    const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
+      convId, character, conv.user_name, userText, abort.signal, user.bio
+    );
+    // 2) Stream + polidor + salvamento + memória em segundo plano
+    await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
+  } catch (err) {
+    console.error('[chat] erro:', err.message);
+    if (!res.writableEnded) {
+      sse({ type: 'error', message: err.message || 'Erro interno.' });
+      res.end();
+    }
+  }
+}
+
+// Abre a conexão SSE e devolve o helper de escrita + o abort do cliente
+function openSse(req, res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -216,19 +236,24 @@ async function handleChatStream(req, res, convId, user) {
     if (res.writableEnded || res.destroyed) return;
     res.write(`data: ${JSON.stringify(obj)}\n\n`);
   };
-
-  // Aborta a chamada à NIM se o cliente desconectar
   const abort = new AbortController();
   req.on('close', () => abort.abort());
+  return { sse, abort };
+}
 
+function isAbortError(err) {
+  return !!err && (err.status === 499 || err.name === 'AbortError' || /cancelada|abort/i.test(String(err.message || '')));
+}
+
+/**
+ * Correia-shared do chat: faz o streaming da resposta, aplica o polidor
+ * condicional, salva e dispara a memória em segundo plano. Usada tanto pelo
+ * envio normal quanto pelo "regerar". Se o cliente parar no meio (abort),
+ * o parcial gerado é salvo para a história continuar de onde parou.
+ */
+async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed) {
+  let full = '';
   try {
-    // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
-    const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
-      convId, character, conv.user_name, userText, abort.signal, user.bio
-    );
-
-    // 2) Streaming da resposta
-    let full = '';
     const result = await nim.chatStream(apiMessages, {
       temperature: Number(process.env.CHAT_TEMPERATURE || 0.9),
       maxTokens: Number(process.env.CHAT_MAX_TOKENS || 4096),
@@ -241,11 +266,11 @@ async function handleChatStream(req, res, convId, user) {
     });
     if (!full && result.content) full = result.content;
 
-    // 3) Polidor condicional: só quando o detector de fragmentação dispara,
-    //    uma passada de reescrita converte o texto em prosa corrida. A resposta
-    //    original já foi exibida em streaming; neste caso enviamos um evento
-    //    "replace" e o cliente troca o conteúdo da bolha. Se a passada falhar
-    //    (cota, timeout), o texto original é mantido — nunca há perda.
+    // Polidor condicional: só quando o detector de fragmentação dispara,
+    // uma passada de reescrita converte o texto em prosa corrida. A resposta
+    // original já foi exibida em streaming; neste caso enviamos um evento
+    // "replace" e o cliente troca o conteúdo da bolha. Se a passada falhar
+    // (cota, timeout), o texto original é mantido — nunca há perda.
     let finalText = full;
     if (polish.ENABLED && polish.needsPolish(full)) {
       try {
@@ -259,9 +284,8 @@ async function handleChatStream(req, res, convId, user) {
       }
     }
 
-    // 4) Salva a resposta e finaliza o stream
+    // Salva a resposta e finaliza o stream
     const assistantMsgId = memory.saveReply(convId, finalText);
-
     if (!res.writableEnded) {
       sse({
         type: 'done',
@@ -272,17 +296,25 @@ async function handleChatStream(req, res, convId, user) {
       res.end();
     }
 
-    // 5) Memória em segundo plano (embedding + possível compactação):
-    //    não atrasa o "done" nem o próximo turno do usuário.
+    // Memória em segundo plano (embedding + possível compactação):
+    // não atrasa o "done" nem o próximo turno do usuário.
     memory.processReplyMemory(convId, assistantMsgId, finalText).catch((err) =>
       console.error('[memory] erro em segundo plano:', err.message)
     );
   } catch (err) {
-    console.error('[chat] erro:', err.message);
-    if (!res.writableEnded) {
-      sse({ type: 'error', message: err.message || 'Erro interno.' });
-      res.end();
+    if (isAbortError(err)) {
+      // Cliente parou no meio: preserva o parcial gerado.
+      if (full && full.trim()) {
+        try {
+          const id = memory.saveReply(convId, full.trim());
+          memory.processReplyMemory(convId, id, full.trim()).catch(() => {});
+        } catch (e) {
+          console.error('[chat] erro ao salvar parcial:', e.message);
+        }
+      }
+      return;
     }
+    throw err;
   }
 }
 
@@ -538,6 +570,112 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         return handleChatStream(req, res, convId, user);
       }
+    }
+
+    // POST /api/conversations/:id/regenerate — apaga a última resposta e gera outra.
+    const regenM = p.match(/^\/api\/conversations\/(\d+)\/regenerate$/);
+    if (regenM && req.method === 'POST') {
+      const convId = Number(regenM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const character = qCharacter.get(conv.character_id);
+      if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      const last = db.prepare(
+        'SELECT id, role FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1'
+      ).get(convId);
+      if (!last || last.role !== 'assistant') {
+        return sendJson(res, 400, { error: 'Não há resposta no fim da conversa para regerar.' });
+      }
+      const lastUser = db.prepare(
+        "SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1"
+      ).get(convId);
+      if (!lastUser) return sendJson(res, 400, { error: 'Não há mensagem do usuário para regerar.' });
+      // Remove a última resposta (e o embedding dela) antes de gerar a nova.
+      db.prepare('DELETE FROM embeddings WHERE message_id = ?').run(last.id);
+      db.prepare('DELETE FROM messages WHERE id = ?').run(last.id);
+
+      const { sse, abort } = openSse(req, res);
+      try {
+        const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
+          convId, character, conv.user_name, lastUser.content, abort.signal, user.bio, true
+        );
+        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
+      } catch (err) {
+        console.error('[regen] erro:', err.message);
+        if (!res.writableEnded) {
+          sse({ type: 'error', message: err.message || 'Erro interno.' });
+          res.end();
+        }
+      }
+      return;
+    }
+
+    // Memória da conversa (dono ou admin): fatos + resumo rolante.
+    const memM = p.match(/^\/api\/conversations\/(\d+)\/memory$/);
+    if (memM) {
+      const convId = Number(memM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id && !isAdmin) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      if (req.method === 'GET') {
+        const facts = db.prepare(
+          'SELECT id, fact FROM facts WHERE conversation_id = ? ORDER BY id DESC'
+        ).all(convId);
+        return sendJson(res, 200, { facts, summary: conv.summary || '' });
+      }
+      if (req.method === 'PUT') {
+        const body = await readBody(req);
+        const summary = String(body.summary || '').trim().slice(0, 4000);
+        db.prepare('UPDATE conversations SET summary = ? WHERE id = ?').run(summary, convId);
+        return sendJson(res, 200, { ok: true, summary });
+      }
+    }
+
+    // DELETE /api/conversations/:id/memory/facts/:fid — remove um fato específico.
+    const factDelM = p.match(/^\/api\/conversations\/(\d+)\/memory\/facts\/(\d+)$/);
+    if (factDelM && req.method === 'DELETE') {
+      const convId = Number(factDelM[1]);
+      const factId = Number(factDelM[2]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id && !isAdmin) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      db.prepare('DELETE FROM facts WHERE id = ? AND conversation_id = ?').run(factId, convId);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // GET /api/conversations/:id/export — baixa a conversa em .txt.
+    const expM = p.match(/^\/api\/conversations\/(\d+)\/export$/);
+    if (expM && req.method === 'GET') {
+      const convId = Number(expM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const character = qCharacter.get(conv.character_id);
+      const msgs = qMessages.all(convId);
+      const whoOf = (m) => (m.role === 'user' ? (conv.user_name || 'Você') : (character ? character.name : 'Personagem'));
+      const lines = [
+        `Trama — conversa com ${character ? character.name : '?'}`,
+        `Exportada em: ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+        '',
+      ];
+      for (const m of msgs) {
+        lines.push(`[${m.created_at}] ${whoOf(m)}:`, m.content, '');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': `attachment; filename="trama-conversa-${convId}.txt"`,
+      });
+      res.end(lines.join('\n'));
+      return;
     }
 
     // DELETE /api/conversations/:id — apaga uma conversa (mensagens e memórias).

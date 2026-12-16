@@ -326,12 +326,12 @@
   .btn.primary:hover { filter: brightness(1.1); }
 
   /* ---------- modal de personagem ---------- */
-  #charModal, #profileModal {
+  #charModal, #profileModal, #memModal {
     position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.62);
     display: none; align-items: flex-start; justify-content: center;
     overflow-y: auto; padding: 30px 14px;
   }
-  #charModal.open, #profileModal.open { display: flex; }
+  #charModal.open, #profileModal.open, #memModal.open { display: flex; }
   .modalCard {
     width: 500px; max-width: 100%; background: var(--bg2);
     border: 1px solid var(--border); border-radius: 16px; padding: 18px 18px 20px;
@@ -339,13 +339,19 @@
   .modalHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   #formTitle { font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .5px; }
   #modalClose { width: 30px; height: 30px; padding: 0; font-size: 13px; }
-  #newCharForm label, #profileForm label { font-size: 11px; color: var(--muted); display: block; margin: 10px 0 3px; text-transform: uppercase; letter-spacing: .5px; }
-  #newCharForm input, #newCharForm textarea, #profileForm input, #profileForm textarea {
+  #newCharForm label, #profileForm label, #memSummaryForm label, .memSection label { font-size: 11px; color: var(--muted); display: block; margin: 10px 0 3px; text-transform: uppercase; letter-spacing: .5px; }
+  #newCharForm input, #newCharForm textarea, #profileForm input, #profileForm textarea, #memSummaryForm textarea {
     width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
     border-radius: 7px; padding: 8px; font-size: 13px; font-family: inherit; resize: vertical;
   }
-  #newCharForm input:focus, #newCharForm textarea:focus, #profileForm input:focus, #profileForm textarea:focus { outline: none; border-color: var(--accent); }
-  #newCharForm .formBtns, #profileForm .formBtns { display: flex; gap: 8px; margin-top: 14px; }
+  #newCharForm input:focus, #newCharForm textarea:focus, #profileForm input:focus, #profileForm textarea:focus, #memSummaryForm textarea:focus { outline: none; border-color: var(--accent); }
+  #newCharForm .formBtns, #profileForm .formBtns, #memSummaryForm .formBtns { display: flex; gap: 8px; margin-top: 14px; }
+  .memSection { margin: 10px 0 4px; }
+  .memFact { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; line-height: 1.45; }
+  .memFact span { flex: 1; }
+  .memFact .iconBtn { flex: none; width: 22px; height: 22px; padding: 0; font-size: 10px; }
+  .msgActions { display: flex; justify-content: center; margin: 4px 0 10px; }
+  .msgActions .btn { font-size: 11px; padding: 5px 10px; }
   .coverEdit { display: flex; gap: 12px; margin: 12px 0 2px; align-items: flex-start; }
   #coverPreview {
     width: 84px; height: 112px; border-radius: 10px; overflow: hidden; flex: none;
@@ -504,6 +510,7 @@
 
   <section id="viewStories" style="display:none">
     <h2 class="secTitle pageHead">💬 Minhas histórias</h2>
+    <input id="storySearch" placeholder="Buscar por personagem, cena ou última mensagem..." style="width:100%;margin:0 0 12px">
     <div id="storiesList"></div>
   </section>
 
@@ -515,6 +522,8 @@
         <div class="sub" id="hdrTag"></div>
       </div>
       <div class="spacer"></div>
+      <button class="btn" id="memBtn" title="O que a personagem lembra">🧠</button>
+      <button class="btn" id="exportBtn" title="Exportar conversa em .txt">⇩</button>
       <button class="btn" id="newConvBtn">＋ Nova conversa</button>
     </div>
     <div id="sceneBar" style="display:none" title="Clique para expandir/recolher a descrição da cena"></div>
@@ -522,6 +531,7 @@
     <div id="inputBar">
       <textarea id="input" rows="1" placeholder="Escreva sua ação ou fala... (Enter envia, Shift+Enter quebra linha)"></textarea>
       <button id="sendBtn" title="Enviar">➤</button>
+      <button id="stopBtn" style="display:none" title="Parar a resposta">⏹</button>
     </div>
   </section>
 </main>
@@ -585,6 +595,27 @@
       <div class="formBtns">
         <button type="submit" class="btn primary">Salvar perfil</button>
         <button type="button" class="btn" id="profileCancel">Cancelar</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="memModal">
+  <div class="modalCard">
+    <div class="modalHead">
+      <div>🧠 O que a personagem lembra</div>
+      <button type="button" class="iconBtn" id="memClose" title="Fechar">✕</button>
+    </div>
+    <div class="memSection">
+      <label>Fatos registrados</label>
+      <div id="memFacts"></div>
+      <div class="hint">Fatos se acumulam conforme a história anda. Remova o que estiver errado.</div>
+    </div>
+    <form id="memSummaryForm">
+      <label>Resumo rolante <span class="hint">O que já aconteceu, condensado. Edite se ela "lembrar" errado.</span></label>
+      <textarea id="memSummary" rows="5" maxlength="4000" placeholder="(ainda não há resumo — a conversa vai condensando sozinha)"></textarea>
+      <div class="formBtns">
+        <button type="submit" class="btn primary">Salvar resumo</button>
       </div>
     </form>
   </div>
@@ -775,6 +806,69 @@ $('profileForm').addEventListener('submit', async (e) => {
   renderUserBadge();
   closeProfile();
   toast('Perfil salvo — as personagens já te chamam por esse nome.');
+});
+
+// ---------- memória da conversa (fatos + resumo) ----------
+async function openMemory() {
+  if (!currentConv) return;
+  const r = await fetch(`/api/conversations/${currentConv.id}/memory`);
+  if (!checkAuth(r)) return;
+  const j = await r.json().catch(() => ({}));
+  $('memSummary').value = j.summary || '';
+  const box = $('memFacts');
+  box.innerHTML = '';
+  const facts = j.facts || [];
+  if (!facts.length) {
+    box.innerHTML = '<div class="hint">Nenhum fato registrado ainda — eles se acumulam conforme a história anda.</div>';
+  }
+  for (const f of facts) {
+    const row = document.createElement('div');
+    row.className = 'memFact';
+    const span = document.createElement('span');
+    span.textContent = f.fact;
+    const del = document.createElement('button');
+    del.className = 'iconBtn';
+    del.textContent = '✕';
+    del.title = 'Remover este fato';
+    del.addEventListener('click', async () => {
+      const r2 = await fetch(`/api/conversations/${currentConv.id}/memory/facts/${f.id}`, { method: 'DELETE' });
+      if (checkAuth(r2)) { toast('Fato removido.'); openMemory(); }
+    });
+    row.appendChild(span);
+    row.appendChild(del);
+    box.appendChild(row);
+  }
+  $('memModal').classList.add('open');
+}
+$('memBtn').addEventListener('click', openMemory);
+$('memClose').addEventListener('click', () => $('memModal').classList.remove('open'));
+$('memSummaryForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!currentConv) return;
+  const r = await fetch(`/api/conversations/${currentConv.id}/memory`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ summary: $('memSummary').value }),
+  });
+  if (!checkAuth(r)) return;
+  const j = await r.json().catch(() => ({}));
+  if (j.error) { toast(j.error); return; }
+  toast('Resumo salvo.');
+});
+
+// ---------- exportar conversa em .txt ----------
+$('exportBtn').addEventListener('click', async () => {
+  if (!currentConv) return;
+  const r = await fetch(`/api/conversations/${currentConv.id}/export`);
+  if (!checkAuth(r)) return;
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'trama-conversa-' + currentConv.id + '.txt';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 });
 
 async function startApp() {
@@ -978,15 +1072,29 @@ $('btnList').addEventListener('click', () => {
 });
 
 // ---------- minhas histórias ----------
+let lastConvs = [];
 async function loadStories() {
   const r = await fetch('/api/conversations');
   if (!checkAuth(r)) return;
   const j = await r.json();
-  const convs = j.conversations || [];
+  lastConvs = j.conversations || [];
+  renderStories();
+}
+
+function renderStories() {
   const box = $('storiesList');
   box.innerHTML = '';
-  if (!convs.length) {
+  if (!lastConvs.length) {
     box.innerHTML = '<div class="emptyNote">Nenhuma história ainda.<br>Vá em <b>Explorar</b> e escolha um personagem para começar!</div>';
+    return;
+  }
+  const q = (($('storySearch') && $('storySearch').value) || '').trim().toLowerCase();
+  const convs = q
+    ? lastConvs.filter((c) => [c.character_name, c.character_scenario, c.last_message]
+        .some((s) => (s || '').toLowerCase().includes(q)))
+    : lastConvs;
+  if (!convs.length) {
+    box.innerHTML = '<div class="emptyNote">Nada corresponde à busca.</div>';
     return;
   }
   for (const conv of convs) {
@@ -1021,6 +1129,7 @@ async function loadStories() {
     box.appendChild(row);
   }
 }
+$('storySearch').addEventListener('input', renderStories);
 
 async function resumeConversation(conv, ch) {
   if (!ch) { toast('Personagem não encontrado.'); return; }
@@ -1094,6 +1203,18 @@ function renderMessages(messages, conv) {
     return;
   }
   for (const m of messages) addBubble(m.role, m.content, conv);
+  // "Regerar" aparece abaixo da última resposta — só quando já houve troca
+  // (conversa só com saudação não tem o que regerar).
+  if (messages.some((m) => m.role === 'assistant') && messages.some((m) => m.role === 'user')) {
+    const row = document.createElement('div');
+    row.className = 'msgActions';
+    const btn = document.createElement('button');
+    btn.className = 'btn';
+    btn.textContent = '🔄 Regerar última resposta';
+    btn.addEventListener('click', regenerate);
+    row.appendChild(btn);
+    $('messages').appendChild(row);
+  }
   box.scrollTop = box.scrollHeight;
 }
 
@@ -1115,38 +1236,22 @@ function addBubble(role, content, conv) {
   return body;
 }
 
-// ---------- envio + streaming ----------
-async function send() {
-  if (streaming || !currentConv) return;
-  const text = $('input').value.trim();
-  if (!text) return;
-  $('input').value = '';
-  $('input').style.height = 'auto';
+// ---------- envio + streaming (compartilhado por enviar e regerar) ----------
+let activeAbort = null;
 
-  addBubble('user', text, currentConv);
-  $('messages').scrollTop = $('messages').scrollHeight;
+function setStreamingUI(on) {
+  streaming = on;
+  $('sendBtn').disabled = on;
+  $('stopBtn').style.display = on ? '' : 'none';
+}
 
-  streaming = true;
-  $('sendBtn').disabled = true;
-
-  const typing = document.createElement('div');
-  typing.className = 'typing';
-  typing.textContent = currentChar.name + ' está escrevendo';
-  $('messages').appendChild(typing);
-  $('messages').scrollTop = $('messages').scrollHeight;
-
+/**
+ * Lê a resposta SSE renderizando tokens/replace/done. Erros e abortos já
+ * viram avisos na tela; devolve a bolha final (ou null se abortado).
+ */
+async function consumeStream(res, typing) {
   let contentEl = null;
   try {
-    const res = await fetch(`/api/conversations/${currentConv.id}/messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: text }),
-    });
-    if (!checkAuth(res)) return;
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j.error || ('HTTP ' + res.status));
-    }
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '';
@@ -1202,8 +1307,17 @@ async function send() {
     }
     typing.remove();
     if (!contentEl) contentEl = addBubble('assistant', '…', currentConv);
+    return contentEl;
   } catch (err) {
     typing.remove();
+    if (err.name === 'AbortError') {
+      const div = document.createElement('div');
+      div.className = 'typing';
+      div.textContent = '⏹ Resposta interrompida — o que foi gerado ficou salvo.';
+      $('messages').appendChild(div);
+      $('messages').scrollTop = $('messages').scrollHeight;
+      return null;
+    }
     let msg = err.message || 'Erro desconhecido.';
     if (/network error|failed to fetch|networkerror|load failed/i.test(msg)) {
       msg = 'A conexão com o servidor caiu no meio da resposta. Confira sua internet e envie de novo.';
@@ -1212,12 +1326,107 @@ async function send() {
     div.className = 'msg error';
     div.textContent = '⚠️ ' + msg;
     $('messages').appendChild(div);
+    return null;
+  }
+}
+
+function abortNote() {
+  const div = document.createElement('div');
+  div.className = 'typing';
+  div.textContent = '⏹ Resposta interrompida.';
+  $('messages').appendChild(div);
+  $('messages').scrollTop = $('messages').scrollHeight;
+}
+
+async function send() {
+  if (streaming || !currentConv) return;
+  const text = $('input').value.trim();
+  if (!text) return;
+  $('input').value = '';
+  $('input').style.height = 'auto';
+
+  addBubble('user', text, currentConv);
+  $('messages').scrollTop = $('messages').scrollHeight;
+
+  setStreamingUI(true);
+  const typing = document.createElement('div');
+  typing.className = 'typing';
+  typing.textContent = currentChar.name + ' está escrevendo';
+  $('messages').appendChild(typing);
+  $('messages').scrollTop = $('messages').scrollHeight;
+
+  activeAbort = new AbortController();
+  try {
+    const res = await fetch(`/api/conversations/${currentConv.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: text }),
+      signal: activeAbort.signal,
+    });
+    if (!checkAuth(res)) return;
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || ('HTTP ' + res.status));
+    }
+    await consumeStream(res, typing);
+  } catch (err) {
+    typing.remove();
+    if (err.name === 'AbortError') abortNote();
+    else {
+      const div = document.createElement('div');
+      div.className = 'msg error';
+      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      $('messages').appendChild(div);
+    }
   } finally {
-    streaming = false;
-    $('sendBtn').disabled = false;
+    activeAbort = null;
+    setStreamingUI(false);
     $('input').focus();
   }
 }
+
+// "Regerar": apaga a última resposta no servidor e gera outra em streaming.
+async function regenerate() {
+  if (streaming || !currentConv) return;
+  setStreamingUI(true);
+  const typing = document.createElement('div');
+  typing.className = 'typing';
+  typing.textContent = currentChar.name + ' está reescrevendo';
+  $('messages').appendChild(typing);
+  $('messages').scrollTop = $('messages').scrollHeight;
+  // Tira a última bolha da tela; o servidor também apaga a mensagem no banco.
+  const bubbles = $('messages').querySelectorAll('.msg.assistant');
+  if (bubbles.length) bubbles[bubbles.length - 1].remove();
+
+  activeAbort = new AbortController();
+  try {
+    const res = await fetch(`/api/conversations/${currentConv.id}/regenerate`, {
+      method: 'POST',
+      signal: activeAbort.signal,
+    });
+    if (!checkAuth(res)) return;
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || ('HTTP ' + res.status));
+    }
+    await consumeStream(res, typing);
+  } catch (err) {
+    typing.remove();
+    if (err.name === 'AbortError') abortNote();
+    else {
+      const div = document.createElement('div');
+      div.className = 'msg error';
+      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      $('messages').appendChild(div);
+    }
+  } finally {
+    activeAbort = null;
+    setStreamingUI(false);
+    $('input').focus();
+  }
+}
+
+$('stopBtn').addEventListener('click', () => { if (activeAbort) activeAbort.abort(); });
 
 // ---------- modal de personagem (criar / editar / remixar) ----------
 function openCharModal(mode, c) {

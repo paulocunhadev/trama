@@ -83,18 +83,20 @@ function searchMemories(conversationId, queryVec, excludeMessageIds, k) {
  *  - recupera fatos, resumo e memórias relevantes
  *  - devolve o array de mensagens pronto para a API
  */
-async function buildTurnMessages(conversationId, character, userName, userText, signal, userBio) {
+async function buildTurnMessages(conversationId, character, userName, userText, signal, userBio, regen = false) {
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
   if (!conv) throw Object.assign(new Error('Conversa não encontrada.'), { status: 404 });
 
-  // 1) Salva a mensagem do usuário
-  const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
-    .run(conversationId, 'user', userText);
-  const userMsgId = Number(info.lastInsertRowid);
-  db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
-
-  // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
-  const embedPromise = embedAndStore(conversationId, userMsgId, userText);
+  // 1) Salva a mensagem do usuário (exceto em "regerar": a última já está no banco)
+  let embedPromise = Promise.resolve();
+  if (!regen) {
+    const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
+      .run(conversationId, 'user', userText);
+    const userMsgId = Number(info.lastInsertRowid);
+    db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
+    // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
+    embedPromise = embedAndStore(conversationId, userMsgId, userText);
+  }
 
   // 3) Janela verbatim (últimas N mensagens, incluindo a que acabou de chegar)
   const recent = db.prepare(
