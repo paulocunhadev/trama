@@ -17,11 +17,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 # AJUSTE: usuário do servidor
-User=USUARIO
+User=ubuntu
 # AJUSTE: caminho completo da pasta do projeto
-WorkingDirectory=/home/USUARIO/trama
+WorkingDirectory=/home/ubuntu/Servidores/Trama
 # AJUSTE: caminho do node (veja `which node`) + caminho do server.js
-ExecStart=/usr/bin/node /home/USUARIO/trama/server.js
+ExecStart=/usr/bin/node /home/ubuntu/Servidores/Trama/server.js
 Restart=on-failure
 RestartSec=3
 # Endurecimento básico (o app só precisa da própria pasta e da rede de saída)
