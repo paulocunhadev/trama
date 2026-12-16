@@ -591,6 +591,7 @@
         <div class="coverCtrl">
           <input type="file" id="ncCoverFile" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none">
           <button type="button" class="btn" id="ncCoverBtn">🖼 Escolher imagem...</button>
+          <button type="button" class="btn" id="ncCoverGen" title="Gera uma imagem de perfil a partir da descrição">✨ Gerar da descrição</button>
           <button type="button" class="btn" id="ncCoverRemove" style="display:none">Remover imagem</button>
           <div class="hint">Capa opcional — PNG, JPG, GIF ou WebP até 5 MB. Ela aparece nos cartões e no banner.</div>
         </div>
@@ -1821,6 +1822,46 @@ $('ncCoverRemove').addEventListener('click', () => {
   if (pendingObjectUrl) { URL.revokeObjectURL(pendingObjectUrl); pendingObjectUrl = null; }
   $('ncCoverFile').value = '';
   updateCoverPreview(editingCharId ? characters.find((x) => x.id === editingCharId) : null);
+});
+
+// Gera a capa a partir da descrição (nome/tagline/gênero/época/persona).
+// Usa os campos atuais do formulário, sem exigir salvar antes.
+$('ncCoverGen').addEventListener('click', async () => {
+  if (editingCharId === null) { toast('Salve o personagem primeiro, depois gere a imagem.'); return; }
+  const name = $('ncName').value.trim();
+  const persona = $('ncPersona').value.trim();
+  if (!name || !persona) { toast('Preencha nome e descrição para gerar a imagem.'); return; }
+  const btn = $('ncCoverGen');
+  btn.disabled = true;
+  btn.textContent = '⏳ Gerando...';
+  try {
+    const r = await fetch(`/api/characters/${editingCharId}/cover-generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name, persona,
+        tagline: $('ncTagline').value,
+        genre: $('ncGenre').value,
+        era: $('ncEra').value,
+      }),
+    });
+    if (!checkAuth(r)) return;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || ('HTTP ' + r.status)); return; }
+    // A capa já foi salva no servidor; descarta estado local pendente.
+    if (pendingObjectUrl) { URL.revokeObjectURL(pendingObjectUrl); pendingObjectUrl = null; }
+    pendingCoverFile = null;
+    coverRemoved = false;
+    const ch = characters.find((x) => x.id === editingCharId);
+    if (ch) ch.cover_image = j.cover_image;
+    updateCoverPreview(ch);
+    toast('Imagem gerada e salva!');
+  } catch (err) {
+    toast('Falha ao gerar: ' + (err.message || 'erro'));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '✨ Gerar da descrição';
+  }
 });
 
 function readFileAsDataURL(file) {

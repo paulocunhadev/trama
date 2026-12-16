@@ -149,6 +149,64 @@ function setCover(res, charId, dataUrl) {
   return sendJson(res, 200, qCharacter.get(charId));
 }
 
+// ---------- geração de capa por descrição ----------
+
+/** Compõe o prompt visual a partir da ficha do personagem. */
+function buildImagePrompt(name, tagline, genre, era, persona) {
+  const bits = [
+    `character portrait of ${name}`,
+    String(tagline || '').trim(),
+    genre ? `${genre} genre` : '',
+    era ? `setting in the ${era}` : '',
+    String(persona || '').slice(0, 400),
+    'digital painting, detailed portrait, no text, no watermark',
+  ];
+  return bits.filter(Boolean).join(', ');
+}
+
+/**
+ * Gera a imagem com o provedor configurado.
+ * Padrão: Pollinations (sem chave). Opcional: IMAGE_PROVIDER=cloudflare
+ * exige CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_AI_TOKEN.
+ * POLLINATIONS_BASE permite apontar a um espelho/local (usado em testes).
+ */
+async function generateCoverImage(prompt) {
+  const provider = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 120000);
+  try {
+    if (provider === 'cloudflare') {
+      const token = process.env.CLOUDFLARE_AI_TOKEN;
+      const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+      if (!token || !account) throw new Error('defina CLOUDFLARE_AI_TOKEN e CLOUDFLARE_ACCOUNT_ID.');
+      const r = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt }),
+          signal: ctrl.signal,
+        }
+      );
+      if (!r.ok) throw new Error('Cloudflare HTTP ' + r.status);
+      const j = await r.json();
+      const b64 = j && j.result && j.result.image;
+      if (!b64) throw new Error('resposta inesperada do Cloudflare.');
+      return 'data:image/jpeg;base64,' + b64;
+    }
+    const base = process.env.POLLINATIONS_BASE || 'https://image.pollinations.ai/prompt';
+    const url = `${base}/${encodeURIComponent(prompt)}?width=768&height=768&nologo=true`;
+    const r = await fetch(url, { signal: ctrl.signal });
+    if (!r.ok) throw new Error('Pollinations HTTP ' + r.status);
+    const buf = Buffer.from(await r.arrayBuffer());
+    const ext = detectImageExt(buf);
+    if (!ext) throw new Error('o provedor não retornou uma imagem reconhecida.');
+    return `data:image/${ext};base64,` + buf.toString('base64');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---------- consultas ----------
 
 const qCharacters = db.prepare(`
@@ -497,6 +555,33 @@ const server = http.createServer(async (req, res) => {
         removeCoverFile(character.cover_image);
         db.prepare("UPDATE characters SET cover_image = '' WHERE id = ?").run(charId);
         return sendJson(res, 200, qCharacter.get(charId));
+      }
+    }
+
+    // POST /api/characters/:id/cover-generate — gera a capa a partir da
+    // descrição (prompt composto da ficha); o corpo pode traz os campos
+    // atuais do formulário para gerar sem salvar primeiro. Só admin.
+    const charGen = p.match(/^\/api\/characters\/(\d+)\/cover-generate$/);
+    if (charGen && req.method === 'POST') {
+      const charId = Number(charGen[1]);
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem gerar capas.' });
+      const character = qCharacter.get(charId);
+      if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      const body = await readBody(req);
+      const pick = (field, max) =>
+        String(body[field] !== undefined ? body[field] : character[field] ?? '').trim().slice(0, max);
+      const name = pick('name', 120);
+      const persona = pick('persona', 2000);
+      if (!name || !persona) {
+        return sendJson(res, 400, { error: 'O personagem precisa de nome e descrição para gerar a imagem.' });
+      }
+      const prompt = buildImagePrompt(name, pick('tagline', 300), pick('genre', 60), pick('era', 80), persona);
+      try {
+        const dataUrl = await generateCoverImage(prompt);
+        return setCover(res, charId, dataUrl);
+      } catch (err) {
+        console.error('[cover] geração falhou:', err.message);
+        return sendJson(res, 502, { error: 'Falha ao gerar a imagem: ' + err.message });
       }
     }
 
