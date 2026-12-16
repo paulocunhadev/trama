@@ -270,6 +270,12 @@
     color: var(--muted); font-size: 13px; padding: 5px 8px; cursor: pointer; line-height: 1;
   }
   .srDel:hover { border-color: #e05c5c; color: #e05c5c; }
+  .srRen {
+    flex: none; background: none; border: 1px solid var(--border); border-radius: 8px;
+    color: var(--muted); font-size: 13px; padding: 5px 8px; cursor: pointer; line-height: 1;
+  }
+  .srRen:hover { border-color: var(--accent); color: var(--accent); }
+  .srChar { font-weight: 400; font-size: 12px; color: var(--muted); }
   .emptyNote { color: var(--muted); font-size: 13px; padding: 18px 4px; line-height: 1.6; }
 
   /* ---------- chat ---------- */
@@ -472,6 +478,7 @@
   <div class="sideBottom">
     <div id="userChip" style="display:none">
       <span id="userBadge" title="Editar meu perfil"></span>
+      <button class="btn" id="backupBtn" style="display:none" title="Baixar cópia do banco de dados">💾 Backup</button>
       <button class="btn" id="profileBtn">✎ Meu perfil</button>
       <button class="btn" id="logoutBtn">Sair</button>
     </div>
@@ -689,6 +696,14 @@ function fmtDate(s) {
   return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+/** Hora local (HH:MM) de um created_at do SQLite (UTC). */
+function fmtTime(s) {
+  if (!s) return '';
+  const d = new Date(String(s).replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
 // ---------- views + sidebar ----------
 function showView(name) {
   $('viewExplore').style.display = name === 'explore' ? '' : 'none';
@@ -882,10 +897,12 @@ async function startApp() {
   renderUserBadge();
   $('userChip').style.display = 'flex';
   $('navNewChar').style.display = me.role === 'admin' ? '' : 'none';
+  $('backupBtn').style.display = me.role === 'admin' ? '' : 'none';
   await loadCharacters();
   startHeroTimer();
   showView('explore');
 }
+$('backupBtn').addEventListener('click', () => { location.href = '/api/admin/backup'; });
 
 // ---------- personagens: carregar + render ----------
 async function loadCharacters() {
@@ -1097,7 +1114,7 @@ function renderStories() {
   }
   const q = (($('storySearch') && $('storySearch').value) || '').trim().toLowerCase();
   const convs = q
-    ? lastConvs.filter((c) => [c.character_name, c.character_scenario, c.last_message]
+    ? lastConvs.filter((c) => [c.title, c.character_name, c.character_scenario, c.last_message]
         .some((s) => (s || '').toLowerCase().includes(q)))
     : lastConvs;
   if (!convs.length) {
@@ -1110,12 +1127,33 @@ function renderStories() {
     row.className = 'storyRow';
     row.innerHTML = `<div class="srCover">${ch ? coverHtml(ch, '20px') : ''}</div>
       <div class="srInfo">
-        <div class="srName">${esc(conv.character_name)}</div>
+        <div class="srName">${esc(conv.title || conv.character_name)}${conv.title ? ` <span class="srChar">· ${esc(conv.character_name)}</span>` : ''}</div>
         ${conv.character_scenario ? `<div class="srScene">🎬 ${esc(conv.character_scenario)}</div>` : ''}
         <div class="srLast">${esc(conv.last_message || '(sem mensagens ainda)')}</div>
       </div>
       <div class="srDate">${fmtDate(conv.updated_at)}</div>`;
     row.addEventListener('click', () => resumeConversation(conv, ch));
+    const ren = document.createElement('button');
+    ren.className = 'srRen';
+    ren.textContent = '✎';
+    ren.title = 'Renomear esta história';
+    ren.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const cur = conv.title || conv.character_name;
+      const nt = prompt('Novo título para a história:', cur);
+      if (nt === null) return;
+      const r = await fetch(`/api/conversations/${conv.id}/title`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: nt }),
+      });
+      if (!checkAuth(r)) return;
+      const j = await r.json().catch(() => ({}));
+      if (j.error) { toast(j.error); return; }
+      toast('Título salvo.');
+      loadStories();
+    });
+    row.appendChild(ren);
     const del = document.createElement('button');
     del.className = 'srDel';
     del.textContent = '🗑';
@@ -1209,7 +1247,7 @@ function renderMessages(messages, conv) {
     }
     return;
   }
-  for (const m of messages) addBubble(m.role, m.content, conv, m.id);
+  for (const m of messages) addBubble(m.role, m.content, conv, m.id, m.created_at);
   // "Regerar" aparece abaixo da última resposta — só quando já houve troca
   // (conversa só com saudação não tem o que regerar).
   if (messages.some((m) => m.role === 'assistant') && messages.some((m) => m.role === 'user')) {
@@ -1225,14 +1263,15 @@ function renderMessages(messages, conv) {
   box.scrollTop = box.scrollHeight;
 }
 
-function addBubble(role, content, conv, msgId) {
+function addBubble(role, content, conv, msgId, createdAt) {
   const div = document.createElement('div');
   div.className = 'msg ' + role;
   const who = document.createElement('div');
   who.className = 'who';
-  who.textContent = role === 'user'
+  const whoName = role === 'user'
     ? ((conv && conv.user_name) || (me && me.username) || 'Você')
     : (currentChar ? currentChar.name : 'Personagem');
+  who.textContent = createdAt ? `${whoName} · ${fmtTime(createdAt)}` : whoName;
   div.appendChild(who);
   const body = document.createElement('div');
   body.dataset.raw = content;
@@ -1308,6 +1347,14 @@ function startEdit(bodyEl, msgId) {
 // ---------- envio + streaming (compartilhado por enviar e regerar) ----------
 let activeAbort = null;
 
+// Rolagem "grudenta": durante o streaming só desce se o leitor estiver
+// perto do fim — quem subiu para reler não é puxado de volta.
+function smartScroll(box) {
+  if (box.scrollHeight - box.scrollTop - box.clientHeight < 140) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
 function setStreamingUI(on) {
   streaming = on;
   $('sendBtn').disabled = on;
@@ -1344,7 +1391,7 @@ async function consumeStream(res, typing) {
           contentEl.innerHTML = esc(contentEl.dataset.raw)
             .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
             .replace(/\n/g, '<br>');
-          $('messages').scrollTop = $('messages').scrollHeight;
+          smartScroll($('messages'));
         } else if (obj.type === 'replace') {
           // Polidor condicional: o servidor reescreveu a resposta em prosa
           // corrida; troca o conteúdo da bolha pelo texto corrigido.
@@ -1358,7 +1405,7 @@ async function consumeStream(res, typing) {
             hint.style.opacity = '0.6';
             hint.textContent = '✍️ texto revisado para leitura';
             $('messages').appendChild(hint);
-            $('messages').scrollTop = $('messages').scrollHeight;
+            smartScroll($('messages'));
           }
         } else if (obj.type === 'done') {
           // Com o id da mensagem salva, liga o botão de revisão manual
@@ -1375,9 +1422,15 @@ async function consumeStream(res, typing) {
             const warn = document.createElement('div');
             warn.className = 'typing';
             warn.style.color = '#f0a35c';
-            warn.textContent = '✂️ Resposta cortada pelo limite de tokens — é só digitar "continue" que ela completa de onde parou.';
+            warn.textContent = '✂️ Resposta cortada pelo limite de tokens.';
+            const cont = document.createElement('button');
+            cont.className = 'btn';
+            cont.style.marginLeft = '8px';
+            cont.textContent = '▶ Continuar';
+            cont.addEventListener('click', () => { $('input').value = 'continue'; send(); });
+            warn.appendChild(cont);
             $('messages').appendChild(warn);
-            $('messages').scrollTop = $('messages').scrollHeight;
+            smartScroll($('messages'));
           }
         } else if (obj.type === 'error') {
           throw new Error(obj.message);

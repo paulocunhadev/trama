@@ -109,6 +109,10 @@ const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name)
 if (!userCols.includes('display_name')) db.exec("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''");
 if (!userCols.includes('bio')) db.exec("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''");
 
+// ---------- Migração: título próprio das histórias ----------
+const convCols2 = db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name);
+if (!convCols2.includes('title')) db.exec("ALTER TABLE conversations ADD COLUMN title TEXT NOT NULL DEFAULT ''");
+
 // Sessões expiradas não precisam sobreviver ao reinício
 db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
 

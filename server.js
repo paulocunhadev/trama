@@ -704,6 +704,36 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, content });
     }
 
+    // PUT /api/conversations/:id/title — dá um título próprio à história.
+    const convTitleM = p.match(/^\/api\/conversations\/(\d+)\/title$/);
+    if (convTitleM && req.method === 'PUT') {
+      const convId = Number(convTitleM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      const isOwner = conv.user_id !== null && conv.user_id === user.id;
+      if (!isOwner && !(conv.user_id === null && isAdmin)) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const body = await readBody(req);
+      const title = String(body.title || '').trim().slice(0, 80);
+      db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run(title, convId);
+      return sendJson(res, 200, { ok: true, title });
+    }
+
+    // GET /api/admin/backup — baixa uma cópia do banco de dados (só admin).
+    const backupM = p.match(/^\/api\/admin\/backup$/);
+    if (backupM && req.method === 'GET') {
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem baixar o backup.' });
+      const dbPath = path.join(__dirname, 'data', 'trama.db');
+      if (!fs.existsSync(dbPath)) return sendJson(res, 404, { error: 'Banco de dados não encontrado.' });
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="trama-backup-${new Date().toISOString().slice(0, 10)}.db"`,
+      });
+      fs.createReadStream(dbPath).pipe(res);
+      return;
+    }
+
     // DELETE /api/conversations/:id — apaga uma conversa (mensagens e memórias).
     // Dono apaga a própria; conversas antigas sem dono (user_id NULL) só o admin.
     const convDel = p.match(/^\/api\/conversations\/(\d+)$/);
