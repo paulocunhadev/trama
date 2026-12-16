@@ -38,6 +38,7 @@ const nim = require('./src/nim');
 const { db } = require('./src/db');
 const memory = require('./src/memory');
 const auth = require('./src/auth');
+const polish = require('./src/polish');
 
 const PORT = Number(process.env.PORT || 3000);
 // 0.0.0.0 = acessível na rede local (celular/tablet no mesmo Wi-Fi).
@@ -239,8 +240,26 @@ async function handleChatStream(req, res, convId, user) {
     });
     if (!full && result.content) full = result.content;
 
-    // 3) Salva a resposta (rápido) e finaliza o stream imediatamente
-    const assistantMsgId = memory.saveReply(convId, full);
+    // 3) Polidor condicional: só quando o detector de fragmentação dispara,
+    //    uma passada de reescrita converte o texto em prosa corrida. A resposta
+    //    original já foi exibida em streaming; neste caso enviamos um evento
+    //    "replace" e o cliente troca o conteúdo da bolha. Se a passada falhar
+    //    (cota, timeout), o texto original é mantido — nunca há perda.
+    let finalText = full;
+    if (polish.ENABLED && polish.needsPolish(full)) {
+      try {
+        const polished = await polish.polishReply(full);
+        if (polished && polished !== full) {
+          finalText = polished;
+          if (!res.writableEnded) sse({ type: 'replace', text: polished });
+        }
+      } catch (err) {
+        console.warn('[polish] falhou na reescrita, mantendo texto original:', err.message);
+      }
+    }
+
+    // 4) Salva a resposta e finaliza o stream
+    const assistantMsgId = memory.saveReply(convId, finalText);
 
     if (!res.writableEnded) {
       sse({
@@ -252,9 +271,9 @@ async function handleChatStream(req, res, convId, user) {
       res.end();
     }
 
-    // 4) Memória em segundo plano (embedding + possível compactação):
+    // 5) Memória em segundo plano (embedding + possível compactação):
     //    não atrasa o "done" nem o próximo turno do usuário.
-    memory.processReplyMemory(convId, assistantMsgId, full).catch((err) =>
+    memory.processReplyMemory(convId, assistantMsgId, finalText).catch((err) =>
       console.error('[memory] erro em segundo plano:', err.message)
     );
   } catch (err) {

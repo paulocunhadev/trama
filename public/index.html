@@ -1061,6 +1061,21 @@ async function send() {
             .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
             .replace(/\n/g, '<br>');
           $('messages').scrollTop = $('messages').scrollHeight;
+        } else if (obj.type === 'replace') {
+          // Polidor condicional: o servidor reescreveu a resposta em prosa
+          // corrida; troca o conteúdo da bolha pelo texto corrigido.
+          if (contentEl && obj.text) {
+            contentEl.dataset.raw = obj.text;
+            contentEl.innerHTML = esc(obj.text)
+              .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
+              .replace(/\n/g, '<br>');
+            const hint = document.createElement('div');
+            hint.className = 'typing';
+            hint.style.opacity = '0.6';
+            hint.textContent = '✍️ texto revisado para leitura';
+            $('messages').appendChild(hint);
+            $('messages').scrollTop = $('messages').scrollHeight;
+          }
         } else if (obj.type === 'done') {
           if (obj.finish === 'length' && contentEl) {
             const warn = document.createElement('div');
