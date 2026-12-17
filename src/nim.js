@@ -1,13 +1,22 @@
 'use strict';
 /**
- * Cliente NVIDIA NIM (API OpenAI-compatível)
- * https://build.nvidia.com  ->  https://integrate.api.nvidia.com/v1
+ * Provedores de chat/embedding (APIs OpenAI-compatíveis).
+ *
+ * Cadeia de chat com fallback automático: se o provedor primário (NVIDIA NIM)
+ * falhar ANTES do primeiro token, o app tenta o próximo provedor com
+ * credenciais, na ordem: Cloudflare Workers AI → Groq → OpenRouter → Gemini.
+ * Depois que um único token foi entregue ao usuário, NÃO troca de provedor
+ * (evita texto duplicado).
+ *
+ * Embeddings continuam apenas na NIM (trocar de modelo mudaria o espaço
+ * vetorial e corromperia a memória RAG).
  *
  * Sem dependências externas: usa fetch nativo do Node.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
+const log = require('./logger');
 
 // ---------- Carrega .env da raiz do projeto ----------
 const envPath = path.join(__dirname, '..', '.env');
@@ -29,6 +38,7 @@ const API_KEY = process.env.NIM_API_KEY || '';
 const CHAT_MODEL = process.env.CHAT_MODEL || 'nvidia/nemotron-3-ultra-550b-a55b';
 const EMBED_MODEL = process.env.EMBED_MODEL || 'nvidia/nemotron-3.5-embed-1b';
 const REQUEST_TIMEOUT_MS = Number(process.env.NIM_TIMEOUT_MS || 180000);
+const RETRY_WAIT_MS = Number(process.env.CHAT_RETRY_WAIT_MS || 8000);
 
 // Modelos híbridos "pensam" antes de responder: os reasoning_tokens comem a cota
 // de max_tokens e podem cortar a resposta no meio. Desligado por padrão;
@@ -36,59 +46,128 @@ const REQUEST_TIMEOUT_MS = Number(process.env.NIM_TIMEOUT_MS || 180000);
 const THINKING_ENABLED = String(process.env.THINKING || 'off').toLowerCase() === 'on';
 const DEFAULT_MAX_TOKENS = Number(process.env.CHAT_MAX_TOKENS || 4096);
 
+// Fallback de chat: ligado por padrão (desligue com CHAT_FALLBACK=off).
+// Tempo máximo SEM nenhum token do provedor de fallback antes de tentar o
+// próximo (25s por padrão) — nada de esperar 3 minutos por quem está fora.
+const FALLBACK_ENABLED = !['0', 'false', 'off'].includes(String(process.env.CHAT_FALLBACK || 'on').toLowerCase());
+const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 25000);
+
 function hasKey() {
   return API_KEY.startsWith('nvapi-') && API_KEY.length > 20;
 }
 
-function makeError(message, status) {
+function makeError(message, status, provider) {
   const e = new Error(message);
   e.status = status || 502;
+  e.provider = provider || 'nvidia';
   return e;
 }
 
+/** Constrói a cadeia de provedores de chat que TÊM credenciais, em ordem. */
+function buildChatChain() {
+  const chain = [];
+  if (hasKey()) {
+    chain.push({ name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: CHAT_MODEL });
+  }
+  // Cloudflare Workers AI (mesma conta já usada para gerar capas)
+  const cfToken = String(process.env.CLOUDFLARE_AI_TOKEN || '').trim();
+  const cfAccount = String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  if (cfToken && cfAccount) {
+    const cfBase = (process.env.CLOUDFLARE_BASE || 'https://api.cloudflare.com/client/v4').replace(/\/+$/, '');
+    chain.push({
+      name: 'cloudflare',
+      baseUrl: `${cfBase}/accounts/${cfAccount}/ai/v1`,
+      apiKey: cfToken,
+      model: String(process.env.CF_CHAT_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast').trim(),
+    });
+  }
+  // Groq — gratuitos e muito rápidos (llama-3.3-70b)
+  const groqKey = String(process.env.GROQ_API_KEY || '').trim();
+  if (groqKey) {
+    chain.push({
+      name: 'groq',
+      baseUrl: (process.env.GROQ_BASE || 'https://api.groq.com/openai/v1').replace(/\/+$/, ''),
+      apiKey: groqKey,
+      model: String(process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim(),
+    });
+  }
+  // OpenRouter — uma chave, centenas de modelos (inclusive gratuitos ":free")
+  const orKey = String(process.env.OPENROUTER_API_KEY || '').trim();
+  if (orKey) {
+    chain.push({
+      name: 'openrouter',
+      baseUrl: (process.env.OPENROUTER_BASE || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
+      apiKey: orKey,
+      model: String(process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free').trim(),
+    });
+  }
+  // Gemini — texto via endpoint OpenAI-compatível do Google
+  const gemKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (gemKey) {
+    chain.push({
+      name: 'gemini',
+      baseUrl: (process.env.GEMINI_CHAT_BASE || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, ''),
+      apiKey: gemKey,
+      model: String(process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash').trim(),
+    });
+  }
+  return chain;
+}
+
+/** Nomes dos provedores de chat configurados (diagnóstico, sem chaves). */
+function chatProviders() {
+  return buildChatChain().map((p) => p.name);
+}
+
 /**
- * Faz uma requisição à API NIM.
+ * Requisição OpenAI-compatível genérica.
  * stream=false -> retorna o JSON completo.
  * stream=true  -> consome o SSE e chama onDelta(texto) a cada fragmento;
  *                 retorna { content, usage, finish }.
+ *
+ * Regras de resiliência:
+ *  - provedor primário sem fallback: tenta até 3x em 429/5xx (comportamento antigo);
+ *  - com fallback disponível: falha rápido (o próximo provedor resolve mais rápido);
+ *  - provedores de fallback: se não chegar NENHUM token em FIRST_TOKEN_TIMEOUT_MS,
+ *    desiste e deixa o chamador tentar o próximo.
  */
-async function nimRequest(pathname, body, opts = {}) {
+async function providerRequest(prov, pathname, body, opts = {}) {
   const { stream = false, onDelta, signal } = opts;
-  if (!hasKey()) {
-    throw makeError('NIM_API_KEY ausente ou inválida. Cole sua chave nvapi-... no arquivo .env e reinicie o servidor.', 500);
-  }
-
-  // A cota gratuita da NIM pode limitar requisições (429) ou ter falha
-  // passageira (502/503/504): tenta de novo até 2 vezes, com pausa, antes
-  // de desistir. O retry só acontece ANTES de o stream começar (nunca
-  // duplica conteúdo já entregue).
+  const chain = buildChatChain();
+  const hasFallback = FALLBACK_ENABLED && chain.length > 1;
   const RETRYABLE = new Set([429, 502, 503, 504]);
-  const MAX_RETRIES = 2;
+  const MAX_RETRIES = prov.primary && !hasFallback ? 2 : 0;
+
   let ctrl = null;
   let timer = null;
+  let firstTokenTimer = null;
   let res = null;
+  const headers = {
+    Authorization: `Bearer ${prov.apiKey}`,
+    'Content-Type': 'application/json',
+    Accept: stream ? 'text/event-stream' : 'application/json',
+  };
+  if (prov.name === 'openrouter') {
+    headers['X-Title'] = 'Trama'; // identificação exigida/amigável do OpenRouter
+  }
 
   for (let attempt = 0; ; attempt++) {
-    if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499);
+    if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499, prov.name);
     ctrl = new AbortController();
     timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
     if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
 
     try {
-      res = await fetch(BASE_URL + pathname, {
+      res = await fetch(prov.baseUrl + pathname, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${API_KEY}`,
-          'Content-Type': 'application/json',
-          Accept: stream ? 'text/event-stream' : 'application/json',
-        },
+        headers,
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
     } catch (err) {
       clearTimeout(timer);
-      if (err.name === 'AbortError') throw makeError('Tempo esgotado ou conexão cancelada com a NIM.', 504);
-      throw makeError('Falha de conexão com a API NIM: ' + err.message, 502);
+      if (err.name === 'AbortError') throw makeError(`Tempo esgotado ou conexão cancelada com ${prov.name}.`, 504, prov.name);
+      throw makeError(`Falha de conexão com ${prov.name}: ${err.message}`, 502, prov.name);
     }
 
     if (res.ok) break; // o timer segue ativo e cobre a leitura do stream (limpo no finally)
@@ -100,17 +179,17 @@ async function nimRequest(pathname, body, opts = {}) {
     } catch { /* corpo não-JSON */ }
 
     if (RETRYABLE.has(res.status) && attempt < MAX_RETRIES) {
-      const waitMs = (attempt + 1) * 8000; // 8s, depois 16s
-      console.warn(`[nim] NIM respondeu ${res.status} — nova tentativa em ${waitMs / 1000}s (${attempt + 1}/${MAX_RETRIES})`);
+      const waitMs = RETRY_WAIT_MS * (attempt + 1); // 8s, depois 16s
+      log.warn('chat', `${prov.name} respondeu ${res.status} — nova tentativa em ${waitMs / 1000}s (${attempt + 1}/${MAX_RETRIES})`);
       clearTimeout(timer);
       await new Promise((r) => setTimeout(r, waitMs));
       continue;
     }
 
     clearTimeout(timer);
-    if (res.status === 401) throw makeError('Chave NIM rejeitada (401). Verifique a chave no .env.', 500);
-    if (res.status === 429) throw makeError('Limite de requisições da NIM atingido (429). Aguarde ~1 minuto e tente de novo.', 429);
-    throw makeError(`NIM respondeu ${res.status}${detail ? ': ' + detail : ''}`, 502);
+    if (res.status === 401) throw makeError(`Chave do provedor ${prov.name} rejeitada (401).`, 500, prov.name);
+    if (res.status === 429) throw makeError(`Limite de requisições do provedor ${prov.name} atingido (429).`, 429, prov.name);
+    throw makeError(`${prov.name} respondeu ${res.status}${detail ? ': ' + detail : ''}`, 502, prov.name);
   }
 
   if (!stream) {
@@ -123,6 +202,13 @@ async function nimRequest(pathname, body, opts = {}) {
 
   // ---- Stream SSE ----
   try {
+    // Provedores de fallback: sem NENHUM token em FIRST_TOKEN_TIMEOUT_MS,
+    // aborta para o chamador tentar o próximo provedor.
+    if (!prov.primary && FIRST_TOKEN_TIMEOUT_MS > 0) {
+      firstTokenTimer = setTimeout(() => {
+        ctrl.abort();
+      }, FIRST_TOKEN_TIMEOUT_MS);
+    }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
@@ -148,6 +234,7 @@ async function nimRequest(pathname, body, opts = {}) {
             if (choice.finish_reason) finish = choice.finish_reason;
             const piece = choice.delta && choice.delta.content;
             if (piece) {
+              if (firstTokenTimer) { clearTimeout(firstTokenTimer); firstTokenTimer = null; }
               full += piece;
               if (onDelta) onDelta(piece);
             }
@@ -156,59 +243,115 @@ async function nimRequest(pathname, body, opts = {}) {
       }
     }
     return { content: full, usage, finish };
+  } catch (err) {
+    // Abort do tempo de primeiro token -> erro distinguível (não era o usuário)
+    if (err.name === 'AbortError' && !prov.primary && FIRST_TOKEN_TIMEOUT_MS > 0 && (!signal || !signal.aborted)) {
+      throw makeError(`${prov.name} não entregou nenhum token em ${Math.round(FIRST_TOKEN_TIMEOUT_MS / 1000)}s.`, 504, prov.name);
+    }
+    throw makeError(`Erro no stream do provedor ${prov.name}: ${err.message}`, 502, prov.name);
   } finally {
     clearTimeout(timer);
+    if (firstTokenTimer) clearTimeout(firstTokenTimer);
   }
+}
+
+function buildChatBody(prov, messages, opts) {
+  const body = {
+    model: opts.model || prov.model,
+    messages,
+    temperature: opts.temperature != null ? opts.temperature : 0.9,
+    max_tokens: opts.maxTokens != null ? opts.maxTokens : DEFAULT_MAX_TOKENS,
+  };
+  if (opts.topP != null) body.top_p = opts.topP;
+  // Parâmetro específico da NIM: desliga o "pensamento" dos modelos híbridos
+  if (prov.name === 'nvidia' && !THINKING_ENABLED) body.chat_template_kwargs = { enable_thinking: false };
+  return body;
+}
+
+/**
+ * Executa a operação de chat passando pelos provedores da cadeia.
+ * `run(prov, body)` devolve a promessa do provedor específico.
+ * Troca de provedor só antes do primeiro token entregue (flag delivered).
+ */
+async function withChatFallback(run, messages, opts, bodyFor) {
+  const chain = buildChatChain();
+  if (!chain.length) {
+    throw makeError('NIM_API_KEY ausente ou inválida. Cole sua chave nvapi-... no arquivo .env e reinicie o servidor.', 500, 'nvidia');
+  }
+  let delivered = false;
+  const wrappedOpts = opts.onDelta || opts.stream
+    ? { ...opts, onDelta: opts.onDelta ? (p) => { delivered = true; opts.onDelta(p); } : undefined }
+    : opts;
+  if (!FALLBACK_ENABLED) {
+    if (opts.model) {
+      // Modelo pedido explicitamente: só na NIM (sem fallback silencioso)
+      const only = { name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: opts.model };
+      if (!hasKey()) throw makeError('NIM_API_KEY ausente ou inválida.', 500, 'nvidia');
+      return run(only, bodyFor(only), wrappedOpts);
+    }
+    return run(chain[0], bodyFor(chain[0]), wrappedOpts);
+  }
+  const failures = [];
+  for (let i = 0; i < chain.length; i++) {
+    const prov = chain[i];
+    try {
+      return await run(prov, bodyFor(prov), wrappedOpts);
+    } catch (err) {
+      if (delivered) throw err; // conteúdo já entregue: não pode trocar de provedor
+      failures.push(`${prov.name}: ${err.message}`);
+      const next = chain[i + 1];
+      if (next) {
+        log.warn('chat', `${prov.name} falhou — tentando o provedor ${next.name}`, err.message);
+      }
+    }
+  }
+  throw makeError(
+    `Nenhum provedor de chat respondeu. Última falha: ${failures[failures.length - 1] || 'desconhecida'}`,
+    502, 'todas'
+  );
 }
 
 /** Chat não-streaming. Retorna { content, reasoning, usage, finish }. */
 async function chat(messages, opts = {}) {
-  const body = {
-    model: opts.model || CHAT_MODEL,
-    messages,
-    temperature: opts.temperature != null ? opts.temperature : 0.9,
-    max_tokens: opts.maxTokens != null ? opts.maxTokens : DEFAULT_MAX_TOKENS,
-    stream: false,
-  };
-  if (opts.topP != null) body.top_p = opts.topP;
-  if (!THINKING_ENABLED) body.chat_template_kwargs = { enable_thinking: false };
-  const j = await nimRequest('/chat/completions', body);
-  const choice = (j.choices && j.choices[0]) || {};
-  return {
-    content: (choice.message && choice.message.content) || '',
-    reasoning: (choice.message && choice.message.reasoning_content) || null,
-    usage: j.usage || null,
-    finish: choice.finish_reason,
-  };
+  return withChatFallback(async (prov, body) => {
+    const j = await providerRequest(prov, '/chat/completions', { ...body, stream: false }, { signal: opts.signal });
+    const choice = (j.choices && j.choices[0]) || {};
+    return {
+      content: (choice.message && choice.message.content) || '',
+      reasoning: (choice.message && choice.message.reasoning_content) || null,
+      usage: j.usage || null,
+      finish: choice.finish_reason,
+    };
+  }, messages, opts, (prov) => buildChatBody(prov, messages, opts));
 }
 
 /** Chat com streaming. onDelta(texto) recebe cada fragmento. Retorna { content, usage, finish }. */
 async function chatStream(messages, opts = {}) {
-  const body = {
-    model: opts.model || CHAT_MODEL,
-    messages,
-    temperature: opts.temperature != null ? opts.temperature : 0.9,
-    max_tokens: opts.maxTokens != null ? opts.maxTokens : DEFAULT_MAX_TOKENS,
-    stream: true,
-    stream_options: { include_usage: true },
-  };
-  if (opts.topP != null) body.top_p = opts.topP;
-  if (!THINKING_ENABLED) body.chat_template_kwargs = { enable_thinking: false };
-  return nimRequest('/chat/completions', body, { stream: true, onDelta: opts.onDelta, signal: opts.signal });
+  return withChatFallback(async (prov, body, o) => {
+    const streamBody = { ...body, stream: true };
+    if (prov.name !== 'openrouter') streamBody.stream_options = { include_usage: true };
+    return providerRequest(prov, '/chat/completions', streamBody, {
+      stream: true,
+      onDelta: o.onDelta,
+      signal: o.signal,
+    });
+  }, messages, opts, (prov) => buildChatBody(prov, messages, opts));
 }
 
 /** Embeddings: lista de textos -> lista de vetores (na mesma ordem).
  *  opts.inputType: 'query' (pergunta de busca) ou 'passage' (texto armazenado).
- *  Modelos assimétricos da NIM exigem input_type. */
+ *  Modelos assimétricos da NIM exigem input_type.
+ *  SEM fallback: trocar de modelo de embedding mudaria o espaço vetorial. */
 async function embed(texts, opts = {}) {
   const body = { model: EMBED_MODEL, input: texts };
   if (opts.inputType) body.input_type = opts.inputType;
-  const j = await nimRequest('/embeddings', body);
+  const prov = { name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: EMBED_MODEL };
+  const j = await providerRequest(prov, '/embeddings', body, { signal: opts.signal });
   const data = (j.data || []).slice().sort((a, b) => (a.index || 0) - (b.index || 0));
   return data.map((d) => d.embedding);
 }
 
-/** Lista os modelos disponíveis na conta (pode falhar silenciosamente). */
+/** Lista os modelos disponíveis na conta NIM (pode falhar silenciosamente). */
 async function listModels() {
   if (!hasKey()) return [];
   const ctrl = new AbortController();
@@ -228,4 +371,14 @@ async function listModels() {
   }
 }
 
-module.exports = { chat, chatStream, embed, listModels, hasKey, CHAT_MODEL, EMBED_MODEL, BASE_URL };
+module.exports = {
+  chat,
+  chatStream,
+  embed,
+  listModels,
+  hasKey,
+  chatProviders,
+  CHAT_MODEL,
+  EMBED_MODEL,
+  BASE_URL,
+};

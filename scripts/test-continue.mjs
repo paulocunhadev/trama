@@ -62,6 +62,7 @@ const app = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
         NIM_API_KEY: 'nvapi-teste-local-0000000000',
         REGISTER_CODE: 'teste-codigo',
         THINKING: 'off',
+        CHAT_FALLBACK: 'off', // isola o teste: nada de chamar Cloudflare real
     },
     stdio: ['ignore', 'pipe', 'pipe'],
 });

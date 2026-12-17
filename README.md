@@ -108,6 +108,16 @@ Os geradores são resilientes: o provedor escolhido é tentado até 2 vezes (a
 cai automaticamente para os demais provedores configurados — na ordem
 pollinations → cloudflare → gemini.
 
+## Fallback de chat
+
+Se a NVIDIA NIM falhar **antes do primeiro token** (fora do ar, cota, timeout),
+o app tenta automaticamente os próximos provedores que tiverem chave, nesta
+ordem: **Cloudflare Workers AI** (mesma conta das capas) → **Groq** →
+**OpenRouter** → **Gemini**. Depois do primeiro token entregue não troca de
+provedor (evita texto duplicado) e os embeddings ficam só na NIM (preserva o
+espaço vetorial da memória RAG). Veja `GROQ_API_KEY`, `OPENROUTER_API_KEY`,
+`CF_CHAT_MODEL` e afins no `.env.example`. `CHAT_FALLBACK=off` desliga.
+
 ## Estrutura
 
 ```

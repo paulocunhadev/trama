@@ -64,6 +64,7 @@ const app = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
         REGISTER_CODE: 'teste-codigo',
         THINKING: 'off',
         POLISH: 'off',
+        CHAT_FALLBACK: 'off', // isola o teste: nada de chamar Cloudflare real
     },
     stdio: ['ignore', 'pipe', 'pipe'],
 });
