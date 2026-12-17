@@ -59,8 +59,37 @@ try {
 
     // Bug 4: jumpBtn posicionado dinamicamente acima da barra
     check('positionJumpBtn definido e usado no scroll', html.includes('function positionJumpBtn') && html.includes('positionJumpBtn();'));
+    check('updateJumpVisibility reavalia após streaming', html.includes('function updateJumpVisibility') && html.includes('setTimeout(updateJumpVisibility, 80)'));
     check('botões da barra com altura fixa', html.includes('flex: none; height: 44px; min-width: 46px;'));
     check('barra de input alinhada ao centro', html.includes('background: var(--bg2); flex: none; align-items: center;'));
+
+    // Servidor rejeita conteúdo basura do bug antigo do botão (evento → texto)
+    const TAG = 'mfix' + Date.now().toString(36);
+    const login = await fetch(`${BASE}/api/auth/register`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: TAG, password: 'senha123', registerCode: 'teste-codigo' }),
+    }).catch(() => null);
+    let cookie = '';
+    const grab = (r) => { cookie = ((r && r.headers.getSetCookie) ? r.headers.getSetCookie() : []).map((c) => c.split(';')[0]).join('; '); };
+    if (login && login.ok) grab(login);
+    else {
+        const l2 = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: TAG, password: 'senha123' }) });
+        grab(l2);
+    }
+    const api = (p, opts = {}) => fetch(BASE + p, { ...opts, headers: { 'Content-Type': 'application/json', Cookie: cookie, ...(opts.headers || {}) } });
+    const chR = await api('/api/characters', { method: 'POST', body: JSON.stringify({ name: TAG, persona: 'p' }) });
+    const ch = await chR.json().catch(() => ({}));
+    const convR = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ characterId: ch.id }) });
+    const conv = await convR.json().catch(() => ({}));
+    const junk = await api(`/api/conversations/${conv.id}/messages`, { method: 'POST', body: JSON.stringify({ content: {} }) });
+    check('servidor rejeita conteúdo "{}" do bug antigo', junk.status === 400, `status=${junk.status}`);
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(path.join(ROOT, 'data', 'trama.db'));
+    db.prepare('DELETE FROM conversations WHERE user_id IN (SELECT id FROM users WHERE username = ?)').run(TAG);
+    db.prepare('DELETE FROM characters WHERE name = ?').run(TAG);
+    db.prepare('DELETE FROM users WHERE username = ?').run(TAG);
+    db.close();
 } finally {
     app.kill();
     dummy.close();

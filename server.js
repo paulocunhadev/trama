@@ -346,6 +346,11 @@ async function handleChatStream(req, res, convId, user) {
   }
   const userText = String(body.content || '').trim();
   if (!userText) return sendJson(res, 400, { error: 'Mensagem vazia.' });
+  // Resíduo de clientes antigos com bug no botão de enviar: o evento de
+  // clique virava texto. Nunca deixa esse lixo chegar à IA.
+  if (userText === '{}' || userText === '[object Object]' || userText === 'null' || userText === 'undefined') {
+    return sendJson(res, 400, { error: 'Mensagem inválida.' });
+  }
   if (userText.length > 8000) return sendJson(res, 400, { error: 'Mensagem muito longa (máx. 8000 caracteres).' });
 
   // Prepara headers SSE + controle de abort (desconexão do cliente)

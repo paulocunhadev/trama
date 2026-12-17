@@ -1714,6 +1714,9 @@ function setStreamingUI(on) {
   streaming = on;
   $('sendBtn').disabled = on;
   $('stopBtn').style.display = on ? '' : 'none';
+  // Ao terminar, o conteúdo muda muito: reavalia se o botão "descer"
+  // ainda deve aparecer (ele ficava para trás após gerar o texto todo).
+  if (!on) setTimeout(updateJumpVisibility, 80);
 }
 
 // Indicador "está escrevendo" com tempo decorrido — mostra que o app não
@@ -2074,17 +2077,19 @@ $('jumpBtn').addEventListener('click', () => {
   const box = $('messages');
   box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
 });
-$('messages').addEventListener('scroll', () => {
-  const box = $('messages');
-  const far = box.scrollHeight - box.scrollTop - box.clientHeight > 240;
-  $('jumpBtn').classList.toggle('show', far);
-  positionJumpBtn();
-});
+$('messages').addEventListener('scroll', updateJumpVisibility);
 // O botão fica sempre 16px acima da barra de input — a altura da barra
 // muda (textarea cresce, teclado do celular), então reposiciona no uso.
 function positionJumpBtn() {
   const bar = $('inputBar');
   if (bar) $('jumpBtn').style.bottom = (bar.offsetHeight + 16) + 'px';
+}
+// Mostra o "descer" só quando a conversa está rolada para cima.
+function updateJumpVisibility() {
+  const box = $('messages');
+  const far = box.scrollHeight - box.scrollTop - box.clientHeight > 240;
+  $('jumpBtn').classList.toggle('show', far);
+  positionJumpBtn();
 }
 window.addEventListener('resize', positionJumpBtn);
 
