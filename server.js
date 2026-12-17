@@ -321,6 +321,13 @@ function isAbortError(err) {
  */
 async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}, append = null) {
   let full = '';
+  // Keep-alive da conexão SSE: um comentário a cada 15s evita que proxies
+  // reversos (nginx etc.) ou redes instáveis fechem a conexão durante
+  // silêncios longos (ex.: modelo "pensando" antes do primeiro token).
+  const keepalive = setInterval(() => {
+    if (res.writableEnded || res.destroyed) return;
+    try { res.write(': ping\n\n'); } catch { /* conexão já morreu */ }
+  }, 15000);
   try {
     const result = await nim.chatStream(apiMessages, {
       temperature: Number(process.env.CHAT_TEMPERATURE || 0.9),
@@ -403,6 +410,8 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
       return;
     }
     throw err;
+  } finally {
+    clearInterval(keepalive);
   }
 }
 

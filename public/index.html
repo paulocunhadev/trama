@@ -299,7 +299,7 @@
   .emptyNote { color: var(--muted); font-size: 13px; padding: 18px 4px; line-height: 1.6; }
 
   /* ---------- chat ---------- */
-  #viewChat { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  #viewChat { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
   #chatHeader {
     padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--bg2);
     display: flex; align-items: center; gap: 10px; flex: none;
@@ -332,6 +332,14 @@
     resize: none; min-height: 44px; max-height: 160px; line-height: 1.4;
   }
   #inputBar textarea:focus { outline: none; border-color: var(--accent); }
+  #jumpBtn {
+    position: absolute; right: 18px; bottom: 92px; z-index: 5;
+    width: 42px; height: 42px; border-radius: 50%;
+    background: var(--bg2); border: 1px solid var(--border); color: var(--text);
+    font-size: 17px; cursor: pointer; box-shadow: 0 4px 14px rgba(0, 0, 0, .35);
+    display: none; align-items: center; justify-content: center;
+  }
+  #jumpBtn.show { display: flex; }
   #inputBar button {
     width: auto; padding: 0 20px; border-radius: 10px; font-size: 15px;
     background: var(--accent); color: #0d1117; font-weight: 700; border: none; cursor: pointer;
@@ -570,6 +578,7 @@
     </div>
     <div id="sceneBar" style="display:none" title="Clique para expandir/recolher a descrição da cena"></div>
     <div id="messages"></div>
+    <button id="jumpBtn" title="Ir para o final da conversa">⬇</button>
     <div id="inputBar">
       <textarea id="input" rows="1" placeholder="Escreva sua ação ou fala... (Enter envia, Shift+Enter quebra linha)"></textarea>
       <button id="micBtn" title="Falar com o microfone">🎤</button>
@@ -1669,12 +1678,24 @@ async function consumeStream(res, typing, appendEl = null) {
       return null;
     }
     let msg = err.message || 'Erro desconhecido.';
-    if (/network error|failed to fetch|networkerror|load failed/i.test(msg)) {
+    const network = /network error|failed to fetch|networkerror|load failed/i.test(msg);
+    if (network) {
       msg = 'A conexão com o servidor caiu no meio da resposta. Confira sua internet e envie de novo.';
     }
     const div = document.createElement('div');
     div.className = 'msg error';
     div.textContent = '⚠️ ' + msg;
+    // Se parte da resposta já tinha chegado, o servidor salvou o parcial:
+    // oferecer "continuar de onde parou" em vez de obrigar a enviar de novo.
+    if (network && contentEl) {
+      div.appendChild(document.createElement('br'));
+      const cont = document.createElement('button');
+      cont.className = 'btn';
+      cont.style.marginTop = '8px';
+      cont.textContent = '▶ Continuar de onde parou';
+      cont.addEventListener('click', continueLast);
+      div.appendChild(cont);
+    }
     $('messages').appendChild(div);
     return null;
   }
@@ -1824,6 +1845,18 @@ async function continueLast() {
 }
 
 $('stopBtn').addEventListener('click', () => { if (activeAbort) activeAbort.abort(); });
+
+// "Ir para o final": botão flutuante que aparece quando a conversa está
+// rolada para cima (ler o passado sem perder o fio da meada).
+$('jumpBtn').addEventListener('click', () => {
+  const box = $('messages');
+  box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+});
+$('messages').addEventListener('scroll', () => {
+  const box = $('messages');
+  const far = box.scrollHeight - box.scrollTop - box.clientHeight > 240;
+  $('jumpBtn').classList.toggle('show', far);
+});
 
 // "Refazer a partir daqui": apaga na tela (e no servidor) o que vem depois
 // de uma mensagem do usuário e regera a história a partir daquele ponto.
