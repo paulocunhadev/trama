@@ -513,6 +513,7 @@
     <div id="userChip" style="display:none">
       <span id="userBadge" title="Editar meu perfil"></span>
       <button class="btn" id="backupBtn" style="display:none" title="Baixar cópia do banco de dados">💾 Backup</button>
+      <a class="btn" id="logsBtn" href="/admin" style="display:none;text-decoration:none" title="Ver logs do servidor (admin)">🧾 Logs</a>
       <button class="btn" id="profileBtn">✎ Meu perfil</button>
       <button class="btn" id="logoutBtn">Sair</button>
     </div>
@@ -1044,6 +1045,7 @@ async function startApp() {
   $('userChip').style.display = 'flex';
   $('navNewChar').style.display = '';
   $('backupBtn').style.display = me.role === 'admin' ? '' : 'none';
+  $('logsBtn').style.display = me.role === 'admin' ? '' : 'none';
   await loadCharacters();
   startHeroTimer();
   showView('explore');

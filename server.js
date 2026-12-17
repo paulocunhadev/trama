@@ -39,6 +39,7 @@ const { db } = require('./src/db');
 const memory = require('./src/memory');
 const auth = require('./src/auth');
 const polish = require('./src/polish');
+const log = require('./src/logger');
 
 const PORT = Number(process.env.PORT || 3000);
 // 0.0.0.0 = acessível na rede local (celular/tablet no mesmo Wi-Fi).
@@ -265,7 +266,7 @@ async function generateCoverImage(prompt) {
         return await generateWithProvider(provider, prompt, attempt === 2);
       } catch (err) {
         errors.push(`${provider} (tentativa ${attempt}): ${err.message}`);
-        console.warn(`[cover] ${provider} falhou (tentativa ${attempt}):`, err.message);
+        log.warn('cover', `${provider} falhou (tentativa ${attempt})`, err.message);
       }
     }
   }
@@ -347,7 +348,7 @@ async function handleChatStream(req, res, convId, user) {
     // 2) Stream + polidor + salvamento + memória em segundo plano
     await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, { user_message_id: userMsgId });
   } catch (err) {
-    console.error('[chat] erro:', err.message);
+    log.error('chat', `conversa ${convId}: ${err.message}`);
     if (!res.writableEnded) {
       sse({ type: 'error', message: err.message || 'Erro interno.' });
       res.end();
@@ -423,7 +424,7 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
           if (!res.writableEnded) sse({ type: 'replace', text: polished });
         }
       } catch (err) {
-        console.warn('[polish] falhou na reescrita, mantendo texto original:', err.message);
+        log.warn('polish', 'falhou na reescrita, mantendo texto original', err.message);
       }
     }
 
@@ -451,7 +452,7 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
     // Memória em segundo plano (embedding + possível compactação):
     // não atrasa o "done" nem o próximo turno do usuário.
     memory.processReplyMemory(convId, assistantMsgId, finalText).catch((err) =>
-      console.error('[memory] erro em segundo plano:', err.message)
+      log.error('memory', `erro em segundo plano (conversa ${convId})`, err.message)
     );
   } catch (err) {
     if (isAbortError(err)) {
@@ -467,7 +468,7 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
             memory.processReplyMemory(convId, id, full.trim()).catch(() => {});
           }
         } catch (e) {
-          console.error('[chat] erro ao salvar parcial:', e.message);
+          log.error('chat', `erro ao salvar parcial (conversa ${convId})`, e.message);
         }
       }
       return;
@@ -497,6 +498,10 @@ const server = http.createServer(async (req, res) => {
     // ---- estático ----
     if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
       return serveStatic(res, path.join(PUBLIC_DIR, 'index.html'), 'text/html; charset=utf-8');
+    }
+    // Página de logs (acesso de dados fica no /api/admin/logs, que exige admin)
+    if (req.method === 'GET' && p === '/admin') {
+      return serveStatic(res, path.join(PUBLIC_DIR, 'admin.html'), 'text/html; charset=utf-8');
     }
 
     // ---- capas (imagens) ----
@@ -548,6 +553,7 @@ const server = http.createServer(async (req, res) => {
         throw err;
       }
       const user = { id: Number(info.lastInsertRowid), username, role };
+      log.info('auth', `conta criada: ${username}${role === 'admin' ? ' (admin)' : ''}`);
       startSession(res, user);
       return sendJson(res, 201, user);
     }
@@ -558,9 +564,11 @@ const server = http.createServer(async (req, res) => {
       const password = String(body.password || '');
       const row = qUserByName.get(username);
       if (!row || !auth.verifyPassword(password, row.password_hash)) {
+        log.warn('auth', `login falhou para "${username}"`);
         return sendJson(res, 401, { error: 'Usuário ou senha incorretos.' });
       }
       const user = { id: row.id, username: row.username, role: row.role };
+      log.info('auth', `login: ${username}`);
       startSession(res, user);
       return sendJson(res, 200, user);
     }
@@ -581,6 +589,25 @@ const server = http.createServer(async (req, res) => {
     const user = currentUser(req);
     if (!user) return sendJson(res, 401, { error: 'Não autenticado.' });
     const isAdmin = user.role === 'admin';
+
+    // GET /api/admin/logs — visor de logs (só administradores).
+    // Filtros opcionais: ?level=info|warn|error &category=chat&limit=200
+    if (p === '/api/admin/logs' && req.method === 'GET') {
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem ver os logs.' });
+      const limit = Math.min(Number(url.searchParams.get('limit')) || 200, 500);
+      const level = url.searchParams.get('level') || '';
+      const category = url.searchParams.get('category') || '';
+      log.info('admin', `visor de logs consultado por ${user.username}`);
+      return sendJson(res, 200, {
+        entries: log.recent(limit, {
+          level: level || undefined,
+          category: category || undefined,
+        }),
+        stats: log.stats(),
+        categories: log.categories(),
+        server_time: new Date().toISOString(),
+      });
+    }
 
     // PUT /api/profile — customiza o perfil: nome de personagem (como a
     // personagem te chama) e bio (quem você interpreta na história).
@@ -684,9 +711,10 @@ const server = http.createServer(async (req, res) => {
       const prompt = buildImagePrompt(name, pick('tagline', 300), pick('genre', 60), pick('era', 80), pick('age', 60), pick('appearance', 1000), persona);
       try {
         const dataUrl = await generateCoverImage(prompt);
+        log.info('cover', `capa gerada para personagem ${charId}`);
         return setCover(res, charId, dataUrl);
       } catch (err) {
-        console.error('[cover] geração falhou:', err.message);
+        log.error('cover', `geração falhou para personagem ${charId}`, err.message);
         return sendJson(res, 502, { error: 'Falha ao gerar a imagem: ' + err.message });
       }
     }
@@ -814,7 +842,7 @@ const server = http.createServer(async (req, res) => {
         );
         await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
       } catch (err) {
-        console.error('[regen] erro:', err.message);
+        log.error('chat', `regerar (conversa ${convId}): ${err.message}`);
         if (!res.writableEnded) {
           sse({ type: 'error', message: err.message || 'Erro interno.' });
           res.end();
@@ -862,7 +890,7 @@ const server = http.createServer(async (req, res) => {
         };
         await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, { id: last.id, prefix: last.content });
       } catch (err) {
-        console.error('[continue] erro:', err.message);
+        log.error('chat', `continuar (conversa ${convId}): ${err.message}`);
         if (!res.writableEnded) {
           sse({ type: 'error', message: err.message || 'Erro interno.' });
           res.end();
@@ -903,7 +931,7 @@ const server = http.createServer(async (req, res) => {
         );
         await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
       } catch (err) {
-        console.error('[refrom] erro:', err.message);
+        log.error('chat', `refrom (conversa ${convId}): ${err.message}`);
         if (!res.writableEnded) {
           sse({ type: 'error', message: err.message || 'Erro interno.' });
           res.end();
@@ -1051,7 +1079,7 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: 'rota não encontrada' });
   } catch (err) {
-    console.error('[server] erro:', err);
+    log.error('server', `rota ${req.method} ${req.url}: ${err.message}`);
     if (!res.headersSent) sendJson(res, err.status || 500, { error: err.message || 'Erro interno.' });
     else if (!res.writableEnded) { res.write(`data: ${JSON.stringify({ type: 'error', message: err.message })}\n\n`); res.end(); }
   }
@@ -1086,4 +1114,10 @@ server.listen(PORT, HOST, () => {
     console.log('  Dica: se outro aparelho não conectar, permita o Node no Firewall do Windows.');
   }
   console.log('');
+  log.info('server', 'servidor iniciado', {
+    chat_model: nim.CHAT_MODEL,
+    embed_model: nim.EMBED_MODEL,
+    key_configured: nim.hasKey(),
+    accounts: qUserCount.get().n,
+  });
 });

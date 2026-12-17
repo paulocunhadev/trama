@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trama — Logs (admin)</title>
+<style>
+  :root {
+    --bg: #0d1117; --bg2: #161b22; --bg3: #1f2630; --border: #2d333b;
+    --text: #e6edf3; --muted: #8b949e; --accent: #abff2d;
+    --accent-dim: rgba(171, 255, 45, 0.12); --danger: #f85149;
+    --warn: #d29922; --info: #58a6ff;
+  }
+  body.light {
+    --bg: #f4f6f8; --bg2: #ffffff; --bg3: #e9edf1; --border: #d3d9e0;
+    --text: #1a202c; --muted: #5a6472; --accent: #557c1f;
+    --accent-dim: rgba(85, 124, 31, 0.12); --danger: #c0392b;
+    --warn: #9a6700; --info: #0969da;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    min-height: 100vh; padding: 20px;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  h1 { font-size: 20px; }
+  h1 span { color: var(--accent); }
+  a { color: var(--info); text-decoration: none; }
+  .spacer { flex: 1; }
+  select, button {
+    background: var(--bg3); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  label.chk { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  #stats { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+  #stats b.err { color: var(--danger); } #stats b.warn { color: var(--warn); } #stats b.info { color: var(--info); }
+  .card {
+    background: var(--bg2); border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--bg3); color: var(--muted); font-weight: 600; position: sticky; top: 0; }
+  tr:last-child td { border-bottom: none; }
+  td.ts { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .lvl { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+  .lvl.info { background: rgba(88,166,255,.15); color: var(--info); }
+  .lvl.warn { background: rgba(210,153,34,.15); color: var(--warn); }
+  .lvl.error { background: rgba(248,81,73,.15); color: var(--danger); }
+  .cat { color: var(--muted); }
+  .meta { color: var(--muted); font-size: 12px; }
+  #empty { padding: 30px; text-align: center; color: var(--muted); }
+  #denied {
+    max-width: 420px; margin: 60px auto; text-align: center;
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 14px; padding: 30px;
+  }
+  #denied h1 { font-size: 18px; margin-bottom: 10px; }
+  #denied p { color: var(--muted); font-size: 14px; margin-bottom: 14px; }
+  @media (max-width: 720px) { th:nth-child(4), td:nth-child(4) { display: none; } }
+</style>
+</head>
+<body>
+<div id="app" style="display:none">
+  <header>
+    <h1>🧾 <span>Trama</span> — Logs</h1>
+    <a href="/">← voltar ao app</a>
+    <div class="spacer"></div>
+    <select id="fLevel">
+      <option value="">todos os níveis</option>
+      <option value="error">erro</option>
+      <option value="warn">aviso</option>
+      <option value="info">info</option>
+    </select>
+    <select id="fCat"><option value="">todas as categorias</option></select>
+    <select id="fLimit">
+      <option value="100">100 eventos</option>
+      <option value="200" selected>200 eventos</option>
+      <option value="500">500 eventos</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="auto"> atualizar sozinho (5s)</label>
+    <button id="refreshBtn">↻ Atualizar</button>
+  </header>
+  <div id="stats"></div>
+  <div class="card">
+    <table>
+      <thead><tr><th>Quando</th><th>Nível</th><th>Categoria</th><th>Mensagem</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="empty" style="display:none">Nenhum evento com esses filtros.</div>
+  </div>
+</div>
+
+<div id="denied" style="display:none">
+  <h1>🔒 Acesso restrito</h1>
+  <p id="deniedMsg">Esta página é só do administrador.</p>
+  <a href="/">← ir para o app</a>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let autoTimer = null;
+let lastCats = [];
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fillCats(cats) {
+  const sel = $('fCat');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">todas as categorias</option>' +
+    cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  if (cats.includes(cur)) sel.value = cur;
+}
+
+async function loadLogs() {
+  const params = new URLSearchParams();
+  if ($('fLevel').value) params.set('level', $('fLevel').value);
+  if ($('fCat').value) params.set('category', $('fCat').value);
+  params.set('limit', $('fLimit').value);
+  const r = await fetch('/api/admin/logs?' + params.toString());
+  if (r.status === 401) { showDenied('Faça login no app primeiro.'); return; }
+  if (r.status === 403) { showDenied('Esta página é só do administrador.'); return; }
+  if (!r.ok) { showDenied('Erro ao carregar logs (HTTP ' + r.status + ').'); return; }
+  const j = await r.json();
+
+  $('app').style.display = '';
+  fillCats(j.categories || []);
+  const s = j.stats || {};
+  $('stats').innerHTML =
+    `<b class="err">${s.error || 0} erros</b> · <b class="warn">${s.warn || 0} avisos</b> · <b class="info">${s.info || 0} infos</b> — ${s.total || 0} eventos em memória`;
+
+  const rows = j.entries || [];
+  $('rows').innerHTML = rows.map((e) =>
+    `<tr>
+      <td class="ts">${fmtTime(e.ts)}</td>
+      <td><span class="lvl ${esc(e.level)}">${esc(e.level)}</span></td>
+      <td class="cat">${esc(e.category)}</td>
+      <td>${esc(e.message)}${e.meta !== undefined ? `<br><span class="meta">${esc(typeof e.meta === 'string' ? e.meta : JSON.stringify(e.meta))}</span>` : ''}</td>
+    </tr>`
+  ).join('');
+  $('empty').style.display = rows.length ? 'none' : '';
+}
+
+function showDenied(msg) {
+  $('app').style.display = 'none';
+  $('denied').style.display = '';
+  $('deniedMsg').textContent = msg;
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+}
+
+function setAuto(on) {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  if (on) autoTimer = setInterval(loadLogs, 5000);
+}
+
+$('refreshBtn').addEventListener('click', loadLogs);
+$('fLevel').addEventListener('change', loadLogs);
+$('fCat').addEventListener('change', loadLogs);
+$('fLimit').addEventListener('change', loadLogs);
+$('auto').addEventListener('change', (ev) => setAuto(ev.target.checked));
+
+(async function init() {
+  const me = await fetch('/api/auth/me');
+  if (me.status === 401) return showDenied('Faça login no app primeiro.');
+  const u = await me.json().catch(() => null);
+  if (!u || u.role !== 'admin') return showDenied('Esta página é só do administrador.');
+  await loadLogs();
+})();
+</script>
+</body>
+</html>
