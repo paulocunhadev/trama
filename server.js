@@ -319,7 +319,7 @@ function isAbortError(err) {
  * envio normal quanto pelo "regerar". Se o cliente parar no meio (abort),
  * o parcial gerado é salvo para a história continuar de onde parou.
  */
-async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}) {
+async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}, append = null) {
   let full = '';
   try {
     const result = await nim.chatStream(apiMessages, {
@@ -339,11 +339,16 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
     // original já foi exibida em streaming; neste caso enviamos um evento
     // "replace" e o cliente troca o conteúdo da bolha. Se a passada falhar
     // (cota, timeout), o texto original é mantido — nunca há perda.
-    let finalText = full;
-    if (polish.ENABLED && polish.needsPolish(full)) {
+    // No "continuar", o polidor julga e reescreve o texto COMBINADO
+    // (prefixo já salvo + continuação), para não quebrar a prosa existente.
+    const textToPolish = append ? append.prefix + full : full;
+    // No modo continuar, o texto salvo é o COMBINADO (prefixo + continuação);
+    // se o polidor reescrever, ele já devolve o texto completo combinado.
+    let finalText = textToPolish;
+    if (polish.ENABLED && polish.needsPolish(textToPolish)) {
       try {
-        const polished = await polish.polishReply(full);
-        if (polished && polished !== full) {
+        const polished = await polish.polishReply(textToPolish);
+        if (polished && polished !== textToPolish) {
           finalText = polished;
           if (!res.writableEnded) sse({ type: 'replace', text: polished });
         }
@@ -352,8 +357,15 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
       }
     }
 
-    // Salva a resposta e finaliza o stream
-    const assistantMsgId = memory.saveReply(convId, finalText);
+    // Salva a resposta e finaliza o stream. Em modo "continuar", anexa ao
+    // fim da mensagem existente em vez de criar uma nova.
+    let assistantMsgId;
+    if (append) {
+      db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(finalText, append.id);
+      assistantMsgId = append.id;
+    } else {
+      assistantMsgId = memory.saveReply(convId, finalText);
+    }
     if (!res.writableEnded) {
       sse({
         type: 'done',
@@ -376,8 +388,14 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
       // Cliente parou no meio: preserva o parcial gerado.
       if (full && full.trim()) {
         try {
-          const id = memory.saveReply(convId, full.trim());
-          memory.processReplyMemory(convId, id, full.trim()).catch(() => {});
+          if (append) {
+            const merged = append.prefix + full.trim();
+            db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(merged, append.id);
+            memory.processReplyMemory(convId, append.id, merged).catch(() => {});
+          } else {
+            const id = memory.saveReply(convId, full.trim());
+            memory.processReplyMemory(convId, id, full.trim()).catch(() => {});
+          }
         } catch (e) {
           console.error('[chat] erro ao salvar parcial:', e.message);
         }
@@ -725,6 +743,54 @@ const server = http.createServer(async (req, res) => {
         await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
       } catch (err) {
         console.error('[regen] erro:', err.message);
+        if (!res.writableEnded) {
+          sse({ type: 'error', message: err.message || 'Erro interno.' });
+          res.end();
+        }
+      }
+      return;
+    }
+
+    // POST /api/conversations/:id/continue — continua a última resposta da
+    // personagem de onde ela parou, sem o usuário precisar responder nada.
+    // A continuação é ANEXADA à mensagem existente (mesma bolha no banco).
+    const contM = p.match(/^\/api\/conversations\/(\d+)\/continue$/);
+    if (contM && req.method === 'POST') {
+      const convId = Number(contM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const character = qCharacter.get(conv.character_id);
+      if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      const last = db.prepare(
+        'SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1'
+      ).get(convId);
+      if (!last || last.role !== 'assistant') {
+        return sendJson(res, 400, { error: 'Só dá para continuar quando a última mensagem é da personagem.' });
+      }
+      const { sse, abort } = openSse(req, res);
+      try {
+        // Contexto igual ao de regerar (regen=true não salva mensagem nova);
+        // o "texto" do usuário vira só a consulta de memórias (cauda da resposta).
+        const tail = String(last.content || '').slice(-200);
+        const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
+          convId, character, conv.user_name, tail, abort.signal, user.bio, true
+        );
+        // Instrução de continuação no system prompt; a última mensagem da
+        // janela já é a resposta da personagem, que o modelo completa.
+        apiMessages[0] = {
+          role: 'system',
+          content: apiMessages[0].content +
+            '\n\n## CONTINUAR SUA RESPOSTA\n' +
+            'Sua última mensagem (a mais recente acima) parou no meio. Continue-a exatamente de onde parou: ' +
+            'retome a cena na mesma voz e no mesmo tom, SEM repetir o que já foi escrito, sem saudação, ' +
+            'sem resumir e sem pedir desculpas. Escreva só a continuação, como prosa corrida.',
+        };
+        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, { id: last.id, prefix: last.content });
+      } catch (err) {
+        console.error('[continue] erro:', err.message);
         if (!res.writableEnded) {
           sse({ type: 'error', message: err.message || 'Erro interno.' });
           res.end();

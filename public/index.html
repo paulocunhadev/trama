@@ -1431,19 +1431,37 @@ function renderMessages(messages, conv) {
     return;
   }
   for (const m of messages) addBubble(m.role, m.content, conv, m.id, m.created_at);
-  // "Regerar" aparece abaixo da última resposta — só quando já houve troca
-  // (conversa só com saudação não tem o que regerar).
-  if (messages.some((m) => m.role === 'assistant') && messages.some((m) => m.role === 'user')) {
-    const row = document.createElement('div');
-    row.className = 'msgActions';
-    const btn = document.createElement('button');
-    btn.className = 'btn';
-    btn.textContent = '🔄 Regerar última resposta';
-    btn.addEventListener('click', regenerate);
-    row.appendChild(btn);
-    $('messages').appendChild(row);
-  }
+  refreshMsgActions();
   box.scrollTop = box.scrollHeight;
+}
+
+// Linha de ações sob a última mensagem: "Regerar" sempre que houve troca e
+// "▶ Continuar" quando a última mensagem é da personagem. Atualizada após
+// cada resposta, sem precisar recarregar a conversa.
+function refreshMsgActions() {
+  const box = $('messages');
+  box.querySelectorAll('.msgActions').forEach((n) => n.remove());
+  const msgs = [...box.children].filter((n) => n.classList.contains('msg'));
+  if (!msgs.length) return;
+  const hasUser = msgs.some((n) => n.classList.contains('user'));
+  if (!hasUser) return;
+  const row = document.createElement('div');
+  row.className = 'msgActions';
+  const btn = document.createElement('button');
+  btn.className = 'btn';
+  btn.textContent = '🔄 Regerar última resposta';
+  btn.addEventListener('click', regenerate);
+  row.appendChild(btn);
+  const lastMsg = msgs[msgs.length - 1];
+  if (lastMsg.classList.contains('assistant')) {
+    const contBtn = document.createElement('button');
+    contBtn.className = 'btn';
+    contBtn.textContent = '▶ Continuar';
+    contBtn.title = 'Continuar a gerar de onde a resposta parou';
+    contBtn.addEventListener('click', continueLast);
+    row.appendChild(contBtn);
+  }
+  box.appendChild(row);
 }
 
 function addBubble(role, content, conv, msgId, createdAt) {
@@ -1557,8 +1575,9 @@ function setStreamingUI(on) {
 /**
  * Lê a resposta SSE renderizando tokens/replace/done. Erros e abortos já
  * viram avisos na tela; devolve a bolha final (ou null se abortado).
+ * Com appendEl, os tokens são ANEXADOS à bolha indicada (modo "continuar").
  */
-async function consumeStream(res, typing) {
+async function consumeStream(res, typing, appendEl = null) {
   let contentEl = null;
   try {
     const reader = res.body.getReader();
@@ -1578,7 +1597,11 @@ async function consumeStream(res, typing) {
         if (obj.type === 'token') {
           if (!contentEl) {
             typing.remove();
-            contentEl = addBubble('assistant', '', currentConv);
+            if (appendEl) {
+              contentEl = appendEl; // modo continuar: segue dentro da mesma bolha
+            } else {
+              contentEl = addBubble('assistant', '', currentConv);
+            }
             if ('speechSynthesis' in window) speechSynthesis.cancel();
           }
           contentEl.dataset.raw = (contentEl.dataset.raw || '') + obj.text;
@@ -1622,7 +1645,7 @@ async function consumeStream(res, typing) {
             cont.className = 'btn';
             cont.style.marginLeft = '8px';
             cont.textContent = '▶ Continuar';
-            cont.addEventListener('click', () => { $('input').value = 'continue'; send(); });
+            cont.addEventListener('click', continueLast);
             warn.appendChild(cont);
             $('messages').appendChild(warn);
             smartScroll($('messages'));
@@ -1708,6 +1731,7 @@ async function send() {
   } finally {
     activeAbort = null;
     setStreamingUI(false);
+    refreshMsgActions();
     $('input').focus();
   }
 }
@@ -1749,6 +1773,52 @@ async function regenerate() {
   } finally {
     activeAbort = null;
     setStreamingUI(false);
+    refreshMsgActions();
+    $('input').focus();
+  }
+}
+
+// "Continuar": segue gerando a última resposta de onde ela parou, sem o
+// usuário precisar responder nada. A continuação entra na MESMA bolha.
+async function continueLast() {
+  if (streaming || !currentConv) return;
+  const bubbles = [...$('messages').querySelectorAll('.msg.assistant')];
+  const lastDiv = bubbles[bubbles.length - 1];
+  // O corpo da bolha é o filho que não é o cabeçalho (.who).
+  const appendEl = lastDiv ? [...lastDiv.children].find((n) => !n.classList.contains('who')) : null;
+  if (!appendEl) return;
+  setStreamingUI(true);
+  const typing = document.createElement('div');
+  typing.className = 'typing';
+  typing.textContent = (currentChar ? currentChar.name : 'A personagem') + ' está continuando';
+  $('messages').appendChild(typing);
+  $('messages').scrollTop = $('messages').scrollHeight;
+
+  activeAbort = new AbortController();
+  try {
+    const res = await fetch(`/api/conversations/${currentConv.id}/continue`, {
+      method: 'POST',
+      signal: activeAbort.signal,
+    });
+    if (!checkAuth(res)) return;
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.error || ('HTTP ' + res.status));
+    }
+    await consumeStream(res, typing, appendEl);
+  } catch (err) {
+    typing.remove();
+    if (err.name === 'AbortError') abortNote();
+    else {
+      const div = document.createElement('div');
+      div.className = 'msg error';
+      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      $('messages').appendChild(div);
+    }
+  } finally {
+    activeAbort = null;
+    setStreamingUI(false);
+    refreshMsgActions();
     $('input').focus();
   }
 }
@@ -1800,6 +1870,7 @@ async function refromFrom(msgId) {
   } finally {
     activeAbort = null;
     setStreamingUI(false);
+    refreshMsgActions();
     $('input').focus();
   }
 }
