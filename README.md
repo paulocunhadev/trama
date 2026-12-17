@@ -103,6 +103,11 @@ pergunta. Para aceitar somente o computador, use `HOST=127.0.0.1` no `.env`.
 | `GEMINI_API_KEY` | — | chave do Google AI Studio (se `IMAGE_PROVIDER=gemini`) |
 | `GEMINI_IMAGE_MODEL` | `gemini-2.5-flash-image` | modelo de imagem do Gemini |
 
+Os geradores são resilientes: o provedor escolhido é tentado até 2 vezes (a
+2ª troca o modelo no Pollinations) e, se indisponível (503 etc.), o sistema
+cai automaticamente para os demais provedores configurados — na ordem
+pollinations → cloudflare → gemini.
+
 ## Estrutura
 
 ```

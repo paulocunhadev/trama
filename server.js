@@ -167,15 +167,15 @@ function buildImagePrompt(name, tagline, genre, era, age, appearance, persona) {
 }
 
 /**
- * Gera a imagem com o provedor configurado.
+ * Gera a imagem com um provedor específico.
  * Padrão: Pollinations (sem chave). Opcional:
  *  - IMAGE_PROVIDER=cloudflare exige CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_AI_TOKEN.
  *  - IMAGE_PROVIDER=gemini exige GEMINI_API_KEY (chave do Google AI Studio,
  *    tem camada gratuita com limite diário de imagens).
  * POLLINATIONS_BASE / GEMINI_BASE permite apontar a um espelho/local (testes).
+ * `secondAttempt` dá variety ao Pollinations trocando o modelo na 2ª tentativa.
  */
-async function generateCoverImage(prompt) {
-  const provider = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
+async function generateWithProvider(provider, prompt, secondAttempt = false) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 120000);
   try {
@@ -224,7 +224,8 @@ async function generateCoverImage(prompt) {
       return 'data:image/jpeg;base64,' + b64;
     }
     const base = process.env.POLLINATIONS_BASE || 'https://image.pollinations.ai/prompt';
-    const url = `${base}/${encodeURIComponent(prompt)}?width=768&height=768&nologo=true`;
+    const extra = secondAttempt ? '&model=flux' : '';
+    const url = `${base}/${encodeURIComponent(prompt)}?width=768&height=768&nologo=true${extra}`;
     const r = await fetch(url, { signal: ctrl.signal });
     if (!r.ok) throw new Error('Pollinations HTTP ' + r.status);
     const buf = Buffer.from(await r.arrayBuffer());
@@ -234,6 +235,41 @@ async function generateCoverImage(prompt) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Um provedor está utilizável? (credenciais presentes quando exigidas) */
+function providerUsable(provider) {
+  if (provider === 'gemini') return Boolean(process.env.GEMINI_API_KEY);
+  if (provider === 'cloudflare') return Boolean(process.env.CLOUDFLARE_AI_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID);
+  return true; // pollinations não exige credenciais
+}
+
+/**
+ * Gera a capa com resiliência: tenta o provedor configurado (IMAGE_PROVIDER,
+ * padrão pollinations) até 2 vezes; se continuar indisponível (5xx do
+ * Pollinations etc.), cai automaticamente para os demais provedores que
+ * tenham credenciais, na ordem pollinations → cloudflare → gemini.
+ */
+async function generateCoverImage(prompt) {
+  const configured = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
+  const order = ['pollinations', 'cloudflare', 'gemini'];
+  const chain = [configured, ...order.filter((p) => p !== configured)];
+  const errors = [];
+  for (const provider of chain) {
+    if (!providerUsable(provider)) {
+      errors.push(`${provider}: sem credenciais`);
+      continue;
+    }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await generateWithProvider(provider, prompt, attempt === 2);
+      } catch (err) {
+        errors.push(`${provider} (tentativa ${attempt}): ${err.message}`);
+        console.warn(`[cover] ${provider} falhou (tentativa ${attempt}):`, err.message);
+      }
+    }
+  }
+  throw new Error('nenhum provedor de imagem respondeu. Última falha: ' + (errors[errors.length - 1] || 'desconhecida'));
 }
 
 // ---------- consultas ----------
