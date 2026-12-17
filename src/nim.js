@@ -88,7 +88,7 @@ function buildChatChain() {
       name: 'groq',
       baseUrl: (process.env.GROQ_BASE || 'https://api.groq.com/openai/v1').replace(/\/+$/, ''),
       apiKey: groqKey,
-      model: String(process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim(),
+      model: String(process.env.GROQ_MODEL || 'openai/gpt-oss-120b').trim(),
     });
   }
   // OpenRouter — uma chave, centenas de modelos (inclusive gratuitos ":free")
@@ -98,7 +98,7 @@ function buildChatChain() {
       name: 'openrouter',
       baseUrl: (process.env.OPENROUTER_BASE || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
       apiKey: orKey,
-      model: String(process.env.OPENROUTER_MODEL || 'meta-llama/llama-3.3-70b-instruct:free').trim(),
+      model: String(process.env.OPENROUTER_MODEL || 'nvidia/nemotron-3.5-lightning:free').trim(),
     });
   }
   // Gemini — texto via endpoint OpenAI-compatível do Google
