@@ -1,43 +1,71 @@
 # Trama 🧵
 
-**Trama** é um chat de roleplay **local** com **memória persistente**, usando a API
-gratuita da **NVIDIA NIM**. O nome vem de "trama" — o enredo de uma história *e* o
-ato de tecer: suas histórias são tecidas em memória para nunca se perderem.
-Sem dependências externas — só o Node embutido (`node:sqlite`, `crypto`, `fetch`).
+**Trama** é um chat de roleplay **local e auto-hospedado** com **memória persistente**,
+usando a API gratuita da **NVIDIA NIM**. O nome vem de "trama" — o enredo de uma
+história *e* o ato de tecer: suas histórias são tecidas em memória para nunca se
+perderem. Sem dependências externas — só o Node embutido (`node:sqlite`, `crypto`, `fetch`).
+
+![Node 22.5+](https://img.shields.io/badge/node-%E2%89%A522.5-3c873a) ![zero deps](https://img.shields.io/badge/deps-zero-blue) ![licença MIT](https://img.shields.io/badge/license-MIT-lightgrey)
 
 ## Recursos
 
-- **Contas com níveis de acesso:**
-  - **Admin** — cadastra, edita e apaga personagens/cenários; conversa normalmente.
-  - **Conta normal** — escolhe personagens e conversa; cada conversa é privada da conta.
-  - A **primeira conta criada vira admin** (depois é só registrar a segunda conta normal).
-  - Senhas com hash **scrypt** (nunca em texto puro) + sessões por cookie HttpOnly (30 dias).
-- **Elenco de 12 personagens** em gêneros e épocas variadas: ficção científica,
-  fantasia medieval, terror vitoriano, cyberpunk, cangaço, histórico, Japão feudal,
-  pós-apocalíptico, folclore brasileiro, romance atual e noir dos anos 1950.
-- **Crie seus próprios personagens e cenários** (admin) — ou *remixe* um existente
-  (botão ⧉) alterando gênero, época, persona e cenário.
-- **Filtro por gênero** na barra lateral, com badges de gênero e época em cada cartão.
-- **Memória anti-esquecimento** em 4 camadas:
-  1. janela verbatim (últimas mensagens preservadas);
-  2. **resumo rolante** — conversa antiga é compactada automaticamente;
-  3. **RAG vetorial** — cada mensagem vira um embedding; o passado relevante
-     é recuperado a cada turno;
-  4. **fatos** — fatos notáveis extraídos e reinjetados.
-- **Streaming** em tempo real (SSE) + aviso quando uma resposta atinge o limite de tokens.
-- **Responsivo**: funciona em celular e tablet — lista de personagens em gaveta (☰),
-  mensagens em tela cheia, campos com fonte confortável para toque e área segura
-  de notch. Acessível também pela rede local (veja abaixo).
-- **SQLite local** — tudo salvo em `data/trama.db`.
-- **Privacidade**: só a chamada ao modelo sai da sua máquina; o histórico fica local.
+### Personagens e conversas
+- **Elenco de 12 personagens semente** em gêneros e épocas variadas (ficção científica,
+  fantasia medieval, terror vitoriano, cyberpunk, cangaço, folclore brasileiro, noir...).
+- **Qualquer conta logada cria personagens** com ficha completa: nome, slogan, gênero,
+  época, persona, **idade**, **aparência**, cenário, saudação e exemplos de diálogo.
+- **Múltiplos perfis por usuário** — crie quantos quiser e escolha com quem conversar
+  num seletor ("Com quem conversar?"), trocando de companheiro de história a um clique.
+- **Remixar (⧉)**: copie um personagem existente para criar sua própria variação.
+- **Posse**: editar/apagar é do dono (ou admin); o filtro **"⭐ Meus"** separa os seus.
+- **Imagem de perfil**: suba uma capa ou gere a imagem a partir da descrição
+  (**✨ Gerar da descrição** — usa nome, tagline, gênero, época, idade e aparência).
+- **Favoritar** personagens, **título próprio** por história e **filtro por gênero**.
+
+### Memória anti-esquecimento (5 camadas)
+1. **Janela verbatim** — últimas mensagens preservadas integralmente;
+2. **Resumo rolante** — a parte antiga é compactada automaticamente quando o contexto enche;
+3. **RAG vetorial** — cada mensagem vira um embedding; o passado relevante volta a cada turno;
+4. **Pontos importantes automáticos** — a cada poucas mensagens, eventos, decisões,
+   promessas e segredos são extraídos e salvos sozinhos (sem esperar a compactação);
+5. **Fatos** — fatos notáveis reinjetados no prompt, visíveis no painel de memória (🧠).
+
+### Profundidade psicológica
+O prompt instrui cada personagem a manter **voz e traços próprios sob pressão**:
+conflitos não se resolvem depressa, não há desculpas fáceis, ações seguem a personalidade
+e o modelo reage a detalhes (tom, silêncio, lágrimas). Consistência acima de tudo.
+
+### Fluxo de história
+- **Streaming** em tempo real (SSE) com keep-alive contra quedas de proxy.
+- **▶ Continuar** — não quer responder? O botão continua a resposta de onde parou,
+  na mesma mensagem. Funciona também para retomar após queda de conexão.
+- **🔄 Regerar** e **↩️ Refazer a partir daqui** (bifurcar a história de qualquer ponto).
+- **✏️ Editar qualquer mensagem** manualmente e revisar a memória.
+- **Voz (🔊)** — respostas lidas em voz alta no navegador.
+- **Exportar (.txt)** e **💾 Backup** do banco de dados.
+- **Ir para o final (⬇)** — botão flutuante para voltar à mensagem mais nova.
+- **Polidor condicional** — respostas "picotadas" são reescritas em prosa corrida
+  (só quando o detector dispara; falha nunca perde o texto).
+
+### Contas e segurança
+- **Contas com níveis**: a primeira conta vira **admin**; as demais são **normais**.
+  Cada conversa e personagem criado é privado da conta.
+- Senhas com hash **scrypt** + sessões por cookie HttpOnly (30 dias).
+- **`REGISTER_CODE`** opcional: mantém o cadastro fechado para quem não tem o código.
+- **SQLite local** — histórico e memórias ficam em `data/trama.db`; só o prompt do
+  turno sai para a API do modelo.
+
+### Interface
+- **Responsivo** — celular e tablet com layout próprio (gaveta ☰, tela cheia,
+  fonte confortável e área segura de notch).
 
 ## Como rodar
 
-1. **Coloque sua chave** no arquivo `.env`:
+1. **Coloque sua chave** no arquivo `.env` (copie de `.env.example`):
    ```
-   NIM_API_KEY=nvapi-...
+   cp .env.example .env
    ```
-   (pegue em https://build.nvidia.com → GET API Key)
+   e preencha `NIM_API_KEY=nvapi-...` (pegue em https://build.nvidia.com → GET API Key).
 
 2. **Inicie o servidor** (Node 22.5+):
    ```
@@ -45,78 +73,94 @@ Sem dependências externas — só o Node embutido (`node:sqlite`, `crypto`, `fe
    ```
    ou `npm start`
 
-3. Abra **http://localhost:3000** e **crie sua conta** — a primeira vira administradora.
-   A segunda conta (do outro usuário) é normal: só escolhe e conversa.
+3. Abra **http://localhost:3000** e **crie sua conta** — a primeira vira admin.
 
 ## Celular e tablet
 
-O servidor escuta em `0.0.0.0` por padrão — **celular e tablet na mesma rede Wi-Fi**
+O servidor escuta em `0.0.0.0` por padrão — celular e tablet na mesma rede Wi-Fi
 acessam pelo IP do computador (o banner ao iniciar mostra o endereço, ex.:
-`http://192.168.2.5:3000`).
+`http://192.168.2.5:3000`). No Windows, permita o Node no Firewall na primeira
+pergunta. Para aceitar somente o computador, use `HOST=127.0.0.1` no `.env`.
 
-- No celular/tablet a interface vira **modo retrato**: a lista de personagens abre
-  numa gaveta pelo botão ☰, o chat ocupa a tela toda e os campos usam fonte 16px
-  (sem zoom automático no iOS).
-- Se o celular não conectar, **permita o Node no Firewall do Windows** — na primeira
-  vez o Windows costuma abrir uma janela de permissão (marque "Redes privadas").
-- Para aceitar **somente o computador** de novo, adicione `HOST=127.0.0.1` no `.env`
-  e reinicie o servidor.
+## Configuração (`.env`)
+
+| Variável | Padrão | Descrição |
+|----------|--------|-----------|
+| `NIM_API_KEY` | — | **obrigatória** — chave da API NVIDIA NIM |
+| `CHAT_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b` | modelo de chat (roleplay) |
+| `EMBED_MODEL` | `nvidia/nemotron-3.5-embed-1b` | modelo de embeddings (RAG) |
+| `THINKING` | `off` | `on` reativa o modo "pensar" (consome cota) |
+| `CHAT_MAX_TOKENS` | `4096` | limite de tokens por resposta |
+| `MAX_CONTEXT_TOKENS` | `12000` | orçamento do prompt montado |
+| `MEM_WINDOW` | `16` | mensagens preservadas verbatim |
+| `MEM_RAG_K` | `6` | memórias recuperadas por turno |
+| `MEM_POINTS_EVERY` | `6` | mensagens entre extrações automáticas de pontos |
+| `MEM_MAX_FACTS` | `30` | fatos injetados no prompt |
+| `POLISH` | `on` | polidor de texto condicional |
+| `REGISTER_CODE` | vazio | código obrigatório para se cadastrar |
+| `COOKIE_SECURE` | vazio | `1` = cookie só em HTTPS (publicação) |
 
 ## Estrutura
 
 ```
 trama/
 ├── server.js          # servidor HTTP + rotas da API + SSE
-├── .env               # sua chave NIM (não versionar)
+├── .env.example       # modelo de configuração (copie para .env)
 ├── src/
 │   ├── nim.js         # cliente NVIDIA NIM (chat, embed, models)
 │   ├── auth.js        # contas: hash de senha, sessões, cookies
-│   ├── db.js          # schema SQLite + elenco semente (12 personagens)
-│   ├── memory.js      # pipeline de memória (resumo rolante + RAG + fatos)
-│   └── prompts.js     # montagem do system prompt
+│   ├── db.js          # schema SQLite + migrações + elenco semente
+│   ├── memory.js      # pipeline de memória (resumo + RAG + fatos + pontos)
+│   ├── polish.js      # polidor condicional de respostas
+│   └── prompts.js     # montagem do system prompt (inclui profundidade psicológica)
 ├── public/
 │   └── index.html     # interface responsiva + tela de login (arquivo único)
-└── data/
-    └── trama.db       # banco criado em runtime
+├── deploy/            # exemplo de serviço systemd para publicação
+└── data/              # banco criado em runtime (não versionado)
 ```
 
-## API
+## API (resumo)
 
 | Método | Rota | Acesso | Descrição |
 |--------|------|--------|-----------|
-| GET  | `/api/health` | pública | status + modelos configurados |
-| POST | `/api/auth/register` | pública | `{ username, password }` — a 1ª conta vira admin |
-| POST | `/api/auth/login` | pública | `{ username, password }` — abre sessão (cookie) |
-| POST | `/api/auth/logout` | qualquer | encerra a sessão |
-| GET  | `/api/auth/me` | logado | conta atual |
-| GET  | `/api/models` | logado | modelos disponíveis na sua conta |
-| GET  | `/api/characters` | logado | lista personagens (com gênero/época) |
-| POST | `/api/characters` | **admin** | cria personagem (`name`, `persona`, `genre`, `era`, `tagline`, `scenario`, `greeting`, `examples`) |
-| PUT  | `/api/characters/:id` | **admin** | edita personagem (campos parciais) |
-| DELETE | `/api/characters/:id` | **admin** | apaga personagem (e suas conversas/memórias) |
-| GET  | `/api/conversations?characterId=` | logado | suas conversas (+ as antigas sem dono) |
-| POST | `/api/conversations` | logado | cria conversa com o usuário da sessão |
-| GET  | `/api/conversations/:id/messages` | dono | histórico |
-| POST | `/api/conversations/:id/messages` | dono | envia mensagem (retorna SSE) |
+| POST | `/api/auth/register` | pública* | cria conta (a 1ª vira admin; *exige `REGISTER_CODE` se definido) |
+| POST | `/api/auth/login` | pública | abre sessão (cookie) |
+| GET | `/api/characters` | logado | elenco (favoritos, posse, filtros) |
+| POST | `/api/characters` | logado | cria personagem (dono: quem criou) |
+| PUT/DELETE | `/api/characters/:id` | dono/admin | edita/apaga personagem |
+| POST | `/api/characters/:id/cover` | logado | envia ou **gera** imagem de perfil |
+| GET | `/api/conversations?characterId=` | logado | suas conversas |
+| POST | `/api/conversations/:id/messages` | dono | mensagem → SSE da resposta |
+| POST | `/api/conversations/:id/regenerate` | dono | reescreve a última resposta |
+| POST | `/api/conversations/:id/continue` | dono | continua a última resposta |
+| POST | `/api/conversations/:id/refrom` | dono | refaz a história a partir de um ponto |
+| PUT | `/api/conversations/:id/title` | dono | título próprio da história |
+| GET | `/api/conversations/:id/memory` | dono | fatos + resumo rolante |
+| GET | `/api/conversations/:id/export` | dono | exporta a conversa em .txt |
 
 ## Modelos
 
 - **Chat (padrão):** `nvidia/nemotron-3-ultra-550b-a55b` — testado e aprovado para RP em PT-BR.
 - **Embeddings:** `nvidia/nemotron-3.5-embed-1b` — leve e rápido.
 
-Troque no `.env` se quiser. O modo "pensar" do modelo vem **desligado**
-(`THINKING=off`, evita respostas cortadas por reasoning tokens); `CHAT_MAX_TOKENS`
-padrão é 4096. Modelos de *raciocínio* puro podem não responder em RP — prefira instruct/chat.
+Prefira modelos instruct/chat para roleplay; o modo "pensar" vem desligado por padrão
+(`THINKING=off`), pois reasoning tokens consomem a cota de `max_tokens` e cortam respostas.
 
-## Limites da API NIM (tier gratuito)
+## Publicação (opcional)
 
-- ~40 requisições/min — mais que suficiente para 2 usuários.
-- Sem SLA; latência pode variar. Evite modelos que podem ser descontinuados.
-- O histórico **não** sai da sua máquina; apenas o prompt do turno é enviado à NIM.
+Veja `deploy/trama.service` (exemplo de serviço systemd) para rodar em um servidor
+proprio com reinício automático. Em produção, defina `COOKIE_SECURE=1` e
+`REGISTER_CODE` para fechar o cadastro.
 
-## Próximos passos (ideias)
+## Contribuindo
 
-- Adicionar provedor **local** (Ollama/llama.cpp) como "tier vanilla" offline.
-- Exportar/importar conversas.
-- Admin conseguir ver/apagar conversas de outras contas.
-- Troca de senha pela interface.
+Issues e pull requests são bem-vindos! Para rodar os testes locais:
+
+```
+node scripts/test-continue.mjs     # botão continuar
+node scripts/test-key-points.mjs   # salvamento automático de pontos
+```
+
+## Licença
+
+[MIT](LICENSE) — use, modifique e distribua livremente.
