@@ -122,6 +122,11 @@ if (!userCols.includes('bio')) db.exec("ALTER TABLE users ADD COLUMN bio TEXT NO
 const convCols2 = db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name);
 if (!convCols2.includes('title')) db.exec("ALTER TABLE conversations ADD COLUMN title TEXT NOT NULL DEFAULT ''");
 
+// ---------- Migração: salvamento automático dos pontos importantes ----------
+// points_upto_id = última mensagem da qual pontos já foram extraídos.
+const convCols3 = db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name);
+if (!convCols3.includes('points_upto_id')) db.exec('ALTER TABLE conversations ADD COLUMN points_upto_id INTEGER NOT NULL DEFAULT 0');
+
 // Sessões expiradas não precisam sobreviver ao reinício
 db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
 

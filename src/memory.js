@@ -10,10 +10,14 @@
  *                        recuperamos as passagens mais relevantes do passado;
  *  4. Fatos            — fatos notáveis extraídos na compactação ("o usuário
  *                        se chama X", "o evento Y aconteceu").
+ *  5. Pontos automáticos — a cada MEM_POINTS_EVERY mensagens novas, os pontos
+ *                        importantes são extraídos e viram fatos, mesmo antes
+ *                        de qualquer compactação.
  *
  * Orçamento de tokens (configurável no .env):
  *  MAX_CONTEXT_TOKENS  -> limite total do prompt montado (padrão 12000)
  *  Compactação dispara quando tokens_used > 80% desse limite.
+ *  MEM_POINTS_EVERY    -> mensagens entre extrações automáticas de pontos (padrão 6)
  */
 
 const { db } = require('./db');
@@ -26,6 +30,7 @@ const MAX_FACTS = Number(process.env.MEM_MAX_FACTS || 30);     // fatos injetado
 const MAX_CONTEXT_TOKENS = Number(process.env.MAX_CONTEXT_TOKENS || 12000);
 const COMPACT_TRIGGER = 0.8;                                    // 80% do orçamento
 const MIN_MSGS_TO_COMPACT = 6;                                  // mínimo p/ valer a pena
+const POINTS_EVERY = Number(process.env.MEM_POINTS_EVERY || 6); // mensagens entre extrações automáticas de pontos
 
 /** Estimativa de tokens (~3,5 chars/token em português; superestima de propósito). */
 function estimateTokens(text) {
@@ -157,10 +162,82 @@ function saveReply(conversationId, assistantText) {
 }
 
 /**
+ * Salvamento automático dos pontos importantes: a cada POINTS_EVERY mensagens
+ * novas, extrai eventos/decisões/promessas/secrets ainda não registrados e os
+ * grava como fatos (que já são injetados no prompt). Leve e independente da
+ * compactação — a conversa lembra mesmo enquanto ainda é curta.
+ * Retorna { extracted: number }; erros são lançados para o chamador logar.
+ */
+async function extractKeyPoints(conv) {
+  // Cobre só o que ainda não foi extraído nem já está no resumo rolante.
+  const from = Math.max(conv.points_upto_id || 0, conv.summary_upto_id || 0);
+  const rows = db.prepare(
+    'SELECT id, role, content FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id'
+  ).all(conv.id, from);
+  if (rows.length < POINTS_EVERY) return { extracted: 0 };
+  const lastId = rows[rows.length - 1].id;
+
+  const transcript = rows
+    .map((m) => `${m.role === 'user' ? 'USUÁRIO' : 'PERSONAGEM'}: ${m.content}`)
+    .join('\n\n');
+
+  const prompt = [
+    {
+      role: 'system',
+      content:
+        'Você é o sistema de memória de um jogo de roleplay interativo. Da conversa recebida, liste APENAS ' +
+        'os pontos importantes que não podem ser esquecidos: eventos, decisões, promessas, segredos revelados, ' +
+        'mudanças de relacionamento, nomes e lugares. Ignore conversa fiada e saudações. ' +
+        'Responda SEMPRE e SOMENTE com um JSON válido, sem markdown, no formato: {"pontos": ["...", "..."]}. ' +
+        'Cada ponto é uma frase curta e objetiva em português. Se não houver nada que valha a pena lembrar, ' +
+        'responda {"pontos": []}.',
+    },
+    { role: 'user', content: `TRECHO DA CONVERSA:\n${transcript}` },
+  ];
+
+  const out = await nim.chat(prompt, { temperature: 0.2, maxTokens: 600 });
+  const raw = (out.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (m) {
+      try { parsed = JSON.parse(m[0]); } catch { /* ignora */ }
+    }
+  }
+
+  // Avança o marcador MESMO sem pontos (ou com formato inválido): o mesmo
+  // trecho não deve ser extraído de novo no próximo turno.
+  db.prepare('UPDATE conversations SET points_upto_id = ? WHERE id = ?').run(lastId, conv.id);
+
+  if (!parsed || !Array.isArray(parsed.pontos)) return { extracted: 0 };
+  const existing = new Set(
+    db.prepare('SELECT fact FROM facts WHERE conversation_id = ?').all(conv.id)
+      .map((r) => r.fact.trim().toLowerCase())
+  );
+  const insFact = db.prepare('INSERT INTO facts (conversation_id, fact) VALUES (?, ?)');
+  let extracted = 0;
+  for (const f of parsed.pontos) {
+    if (typeof f !== 'string' || !f.trim()) continue;
+    const key = f.trim().toLowerCase();
+    if (existing.has(key)) continue; // evita duplicata exata
+    existing.add(key);
+    insFact.run(conv.id, f.trim());
+    extracted += 1;
+    if (extracted >= 5) break; // no máximo 5 pontos por lote
+  }
+  if (extracted) console.log(`[memory] conv ${conv.id}: ${extracted} ponto(s) importante(s) salvo(s) automaticamente.`);
+  return { extracted };
+}
+
+/**
  * Processa a memória em SEGUNDO PLANO (não bloqueia o chat):
  *  - embedding da resposta (best-effort);
  *  - se o contexto estourou o gatilho, compacta as mensagens antigas
  *    num resumo rolante + extrai fatos.
+ *  - a cada MEM_POINTS_EVERY mensagens novas, extrai e salva automaticamente
+ *    os pontos importantes da conversa (como fatos).
  * Retorna { compacted: boolean }; erros são logados, nunca lançados.
  */
 async function processReplyMemory(conversationId, assistantMsgId, assistantText) {
@@ -170,6 +247,13 @@ async function processReplyMemory(conversationId, assistantMsgId, assistantText)
 
     const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
     if (!conv) return { compacted: false };
+
+    // Pontos importantes automáticos (leve; independente da compactação)
+    try {
+      await extractKeyPoints(conv);
+    } catch (err) {
+      console.error('[memory] extração de pontos falhou (seguindo em frente):', err.message);
+    }
 
   // Mensagens mais antigas que a janela verbatim e ainda não resumidas
   const windowStartRow = db.prepare(
