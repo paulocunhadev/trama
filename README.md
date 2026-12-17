@@ -99,6 +99,9 @@ pergunta. Para aceitar somente o computador, use `HOST=127.0.0.1` no `.env`.
 | `POLISH` | `on` | polidor de texto condicional |
 | `REGISTER_CODE` | vazio | código obrigatório para se cadastrar |
 | `COOKIE_SECURE` | vazio | `1` = cookie só em HTTPS (publicação) |
+| `IMAGE_PROVIDER` | `pollinations` | gerador de capas: `pollinations` (sem chave), `cloudflare` ou `gemini` |
+| `GEMINI_API_KEY` | — | chave do Google AI Studio (se `IMAGE_PROVIDER=gemini`) |
+| `GEMINI_IMAGE_MODEL` | `gemini-2.5-flash-image` | modelo de imagem do Gemini |
 
 ## Estrutura
 

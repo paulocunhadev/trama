@@ -168,15 +168,42 @@ function buildImagePrompt(name, tagline, genre, era, age, appearance, persona) {
 
 /**
  * Gera a imagem com o provedor configurado.
- * Padrão: Pollinations (sem chave). Opcional: IMAGE_PROVIDER=cloudflare
- * exige CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_AI_TOKEN.
- * POLLINATIONS_BASE permite apontar a um espelho/local (usado em testes).
+ * Padrão: Pollinations (sem chave). Opcional:
+ *  - IMAGE_PROVIDER=cloudflare exige CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_AI_TOKEN.
+ *  - IMAGE_PROVIDER=gemini exige GEMINI_API_KEY (chave do Google AI Studio,
+ *    tem camada gratuita com limite diário de imagens).
+ * POLLINATIONS_BASE / GEMINI_BASE permite apontar a um espelho/local (testes).
  */
 async function generateCoverImage(prompt) {
   const provider = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 120000);
   try {
+    if (provider === 'gemini') {
+      const key = process.env.GEMINI_API_KEY || '';
+      if (!key) throw new Error('defina GEMINI_API_KEY (chave do Google AI Studio) no .env.');
+      const model = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+      const base = (process.env.GEMINI_BASE || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+      const r = await fetch(`${base}/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+        }),
+        signal: ctrl.signal,
+      });
+      if (!r.ok) {
+        let detail = '';
+        try { const j = await r.json(); detail = (j.error && j.error.message) || ''; } catch { /* corpo não-JSON */ }
+        throw new Error(`Gemini HTTP ${r.status}${detail ? ': ' + detail : ''}`);
+      }
+      const j = await r.json();
+      const parts = (j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || [];
+      const img = parts.find((pt) => pt.inlineData && pt.inlineData.data);
+      if (!img) throw new Error('o Gemini respondeu sem imagem (limite diário atingido? prompt bloqueado?).');
+      return `data:${img.inlineData.mimeType || 'image/png'};base64,${img.inlineData.data}`;
+    }
     if (provider === 'cloudflare') {
       const token = process.env.CLOUDFLARE_AI_TOKEN;
       const account = process.env.CLOUDFLARE_ACCOUNT_ID;
