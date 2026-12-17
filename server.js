@@ -152,10 +152,12 @@ function setCover(res, charId, dataUrl) {
 // ---------- geração de capa por descrição ----------
 
 /** Compõe o prompt visual a partir da ficha do personagem. */
-function buildImagePrompt(name, tagline, genre, era, persona) {
+function buildImagePrompt(name, tagline, genre, era, age, appearance, persona) {
   const bits = [
     `character portrait of ${name}`,
     String(tagline || '').trim(),
+    age ? `aged ${age}` : '',
+    appearance ? `appearance: ${String(appearance).slice(0, 300)}` : '',
     genre ? `${genre} genre` : '',
     era ? `setting in the ${era}` : '',
     String(persona || '').slice(0, 400),
@@ -532,7 +534,7 @@ const server = http.createServer(async (req, res) => {
       const persona = String(body.persona || '').trim();
       if (!name || !persona) return sendJson(res, 400, { error: 'Campos obrigatórios: name, persona.' });
       const info = db.prepare(
-        'INSERT INTO characters (name, tagline, genre, era, persona, scenario, greeting, examples, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO characters (name, tagline, genre, era, persona, scenario, greeting, examples, age, appearance, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         name.slice(0, 120),
         String(body.tagline || '').slice(0, 300),
@@ -542,6 +544,8 @@ const server = http.createServer(async (req, res) => {
         String(body.scenario || '').slice(0, 2000),
         String(body.greeting || '').slice(0, 2000),
         String(body.examples || '').slice(0, 4000),
+        String(body.age || '').slice(0, 60),
+        String(body.appearance || '').slice(0, 1000),
         user.id
       );
       return sendJson(res, 201, qCharacter.get(Number(info.lastInsertRowid)));
@@ -587,7 +591,7 @@ const server = http.createServer(async (req, res) => {
       if (!name || !persona) {
         return sendJson(res, 400, { error: 'O personagem precisa de nome e descrição para gerar a imagem.' });
       }
-      const prompt = buildImagePrompt(name, pick('tagline', 300), pick('genre', 60), pick('era', 80), persona);
+      const prompt = buildImagePrompt(name, pick('tagline', 300), pick('genre', 60), pick('era', 80), pick('age', 60), pick('appearance', 1000), persona);
       try {
         const dataUrl = await generateCoverImage(prompt);
         return setCover(res, charId, dataUrl);
@@ -615,7 +619,7 @@ const server = http.createServer(async (req, res) => {
         const pick = (field, max) =>
           (body[field] !== undefined ? String(body[field]) : current[field]).slice(0, max);
         db.prepare(`
-          UPDATE characters SET name = ?, tagline = ?, genre = ?, era = ?, persona = ?, scenario = ?, greeting = ?, examples = ?
+          UPDATE characters SET name = ?, tagline = ?, genre = ?, era = ?, persona = ?, scenario = ?, greeting = ?, examples = ?, age = ?, appearance = ?
           WHERE id = ?
         `).run(
           name.slice(0, 120),
@@ -626,6 +630,8 @@ const server = http.createServer(async (req, res) => {
           pick('scenario', 2000),
           pick('greeting', 2000),
           pick('examples', 4000),
+          pick('age', 60),
+          pick('appearance', 1000),
           charId
         );
         return sendJson(res, 200, qCharacter.get(charId));

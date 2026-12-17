@@ -105,6 +105,8 @@ if (!cols.includes('genre')) db.exec("ALTER TABLE characters ADD COLUMN genre TE
 if (!cols.includes('era')) db.exec("ALTER TABLE characters ADD COLUMN era TEXT NOT NULL DEFAULT ''");
 if (!cols.includes('cover_image')) db.exec("ALTER TABLE characters ADD COLUMN cover_image TEXT NOT NULL DEFAULT ''");
 if (!cols.includes('user_id')) db.exec('ALTER TABLE characters ADD COLUMN user_id INTEGER REFERENCES users(id)');
+if (!cols.includes('age')) db.exec("ALTER TABLE characters ADD COLUMN age TEXT NOT NULL DEFAULT ''");
+if (!cols.includes('appearance')) db.exec("ALTER TABLE characters ADD COLUMN appearance TEXT NOT NULL DEFAULT ''");
 
 // ---------- Migração: dono das conversas (bancos criados antes do login) ----------
 // user_id NULL = conversa antiga/legada, visível para todas as contas logadas.

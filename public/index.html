@@ -354,12 +354,12 @@
   .btn.primary:hover { filter: brightness(1.1); }
 
   /* ---------- modal de personagem ---------- */
-  #charModal, #profileModal, #memModal, #infoModal {
+  #charModal, #profileModal, #memModal, #infoModal, #pickModal {
     position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.62);
     display: none; align-items: flex-start; justify-content: center;
     overflow-y: auto; padding: 30px 14px;
   }
-  #charModal.open, #profileModal.open, #memModal.open, #infoModal.open { display: flex; }
+  #charModal.open, #profileModal.open, #memModal.open, #infoModal.open, #pickModal.open { display: flex; }
   .infoBody { margin-top: 10px; font-size: 13px; line-height: 1.65; color: var(--text); }
   .infoBody .infoLabel { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin: 12px 0 3px; }
   .infoBody .infoText { white-space: pre-wrap; }
@@ -603,6 +603,10 @@
       <datalist id="genreList"></datalist>
       <label>Época</label>
       <input id="ncEra" maxlength="80" placeholder="Ex.: Idade Média, anos 1950, futuro...">
+      <label>Idade</label>
+      <input id="ncAge" maxlength="60" placeholder="Ex.: 27 anos, imortal (parece 30), infância...">
+      <label>Aparência</label>
+      <textarea id="ncAppearance" rows="2" maxlength="1000" placeholder="Ex.: cabelo branco trançado, cicatriz na sobrancelha, olhos verdes..."></textarea>
       <label>Slogan (uma linha)</label>
       <input id="ncTagline" maxlength="300" placeholder="Ex.: O último guerreiro de um mundo que esqueceu a magia">
       <label>Persona * (personalidade, história, jeito de falar)</label>
@@ -672,6 +676,16 @@
       <button type="button" class="iconBtn" id="infoClose" title="Fechar">✕</button>
     </div>
     <div id="infoBody" class="infoBody"></div>
+  </div>
+</div>
+
+<div id="pickModal">
+  <div class="modalCard">
+    <div class="modalHead">
+      <div>💬 Com quem conversar?</div>
+      <button type="button" class="iconBtn" id="pickClose" title="Fechar">✕</button>
+    </div>
+    <div id="pickList"></div>
   </div>
 </div>
 
@@ -955,6 +969,8 @@ function openCharInfo() {
   if (c.tagline) rows.push(['Tagline', c.tagline]);
   const ge = [c.genre, c.era].filter(Boolean).join(' · ');
   if (ge) rows.push(['Gênero / época', ge]);
+  if (c.age) rows.push(['Idade', c.age]);
+  if (c.appearance) rows.push(['Aparência', c.appearance]);
   if (c.scenario) rows.push(['Cena', c.scenario]);
   if (c.persona) rows.push(['Personalidade', c.persona]);
   $('infoBody').innerHTML = rows.map(([l, v]) =>
@@ -1051,6 +1067,7 @@ function buildGenreBar() {
     return chip;
   };
   bar.appendChild(mk('Todos', ''));
+  bar.appendChild(mk('⭐ Meus', '__mine__'));
   for (const g of genres) bar.appendChild(mk(g, g));
   const dl = $('genreList');
   dl.innerHTML = '';
@@ -1131,7 +1148,7 @@ function renderFeatured() {
 function renderCharArea() {
   const area = $('charArea');
   const shown = characters
-    .filter((c) => !genreFilter || c.genre === genreFilter)
+    .filter((c) => !genreFilter || (genreFilter === '__mine__' ? c.user_id !== null && c.user_id === me.id : c.genre === genreFilter))
     .slice()
     .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0));
   area.innerHTML = '';
@@ -1336,17 +1353,50 @@ async function selectCharacter(c) {
   }
 }
 
-async function newConversation() {
+async function newConversation(ch) {
+  const character = ch || currentChar;
   const r = await fetch('/api/conversations', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ characterId: currentChar.id }),
+    body: JSON.stringify({ characterId: character.id }),
   });
   if (!checkAuth(r)) return;
   const conv = await r.json();
   if (conv.error) { toast(conv.error); return; }
+  if (ch) currentChar = ch;
   await openConversation(conv);
 }
+
+// "Nova conversa" escolhe com quem jogar: os seus primeiro, depois os demais.
+function openPickModal() {
+  const box = $('pickList');
+  box.innerHTML = '';
+  const mine = characters.filter((c) => c.user_id !== null && c.user_id === me.id);
+  const others = characters.filter((c) => !(c.user_id !== null && c.user_id === me.id));
+  const section = (title, list) => {
+    if (!list.length) return;
+    const h = document.createElement('div');
+    h.className = 'infoLabel';
+    h.textContent = title;
+    box.appendChild(h);
+    for (const c of list) {
+      const row = document.createElement('div');
+      row.className = 'listRow';
+      row.innerHTML = `<div class="lrCover">${coverHtml(c, '20px')}</div>
+        <div class="lrInfo">
+          <div class="lrName">${esc(c.name)}</div>
+          <div class="lrMeta">${esc(c.tagline || String(c.persona || '').slice(0, 80))}</div>
+        </div>`;
+      row.addEventListener('click', () => { $('pickModal').classList.remove('open'); newConversation(c); });
+      box.appendChild(row);
+    }
+  };
+  section('Meus', mine);
+  section('Outros', others);
+  $('pickModal').classList.add('open');
+}
+$('pickClose').addEventListener('click', () => $('pickModal').classList.remove('open'));
+$('pickModal').addEventListener('click', (e) => { if (e.target === $('pickModal')) $('pickModal').classList.remove('open'); });
 
 async function openConversation(conv) {
   currentConv = conv;
@@ -1761,7 +1811,7 @@ function openCharModal(mode, c) {
   coverRemoved = false;
   if (pendingObjectUrl) { URL.revokeObjectURL(pendingObjectUrl); pendingObjectUrl = null; }
   $('newCharForm').reset();
-  const base = c || { name: '', genre: '', era: '', tagline: '', persona: '', scenario: '', greeting: '', examples: '' };
+  const base = c || { name: '', genre: '', era: '', tagline: '', persona: '', scenario: '', greeting: '', examples: '', age: '', appearance: '' };
   fillForm(base);
   $('formTitle').textContent =
     mode === 'edit' ? 'Editando: ' + base.name :
@@ -1785,6 +1835,8 @@ function fillForm(c) {
   $('ncName').value = c.name || '';
   $('ncGenre').value = c.genre || '';
   $('ncEra').value = c.era || '';
+  $('ncAge').value = c.age || '';
+  $('ncAppearance').value = c.appearance || '';
   $('ncTagline').value = c.tagline || '';
   $('ncPersona').value = c.persona || '';
   $('ncScenario').value = c.scenario || '';
@@ -1888,6 +1940,8 @@ $('newCharForm').addEventListener('submit', async (e) => {
     name: $('ncName').value.trim(),
     genre: $('ncGenre').value.trim(),
     era: $('ncEra').value.trim(),
+    age: $('ncAge').value.trim(),
+    appearance: $('ncAppearance').value.trim(),
     tagline: $('ncTagline').value.trim(),
     persona: $('ncPersona').value.trim(),
     scenario: $('ncScenario').value.trim(),
@@ -1969,7 +2023,7 @@ async function toggleFavorite(c) {
   toast(j.favorite ? 'Adicionado aos favoritos.' : 'Removido dos favoritos.');
 }
 
-$('newConvBtn').addEventListener('click', newConversation);
+$('newConvBtn').addEventListener('click', openPickModal);
 $('sendBtn').addEventListener('click', send);
 
 // ---------- atalhos ----------
