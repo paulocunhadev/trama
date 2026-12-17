@@ -96,12 +96,22 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
   let embedPromise = Promise.resolve();
   let userMsgId = null;
   if (!regen) {
-    const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
-      .run(conversationId, 'user', userText);
-    userMsgId = Number(info.lastInsertRowid);
+    // Reenvio (após queda de conexão): se a última mensagem da conversa é
+    // exatamente esta (do usuário, mesmo texto), reaproveita a existente em
+    // vez de duplicar no histórico.
+    const lastMsg = db.prepare(
+      'SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1'
+    ).get(conversationId);
+    if (lastMsg && lastMsg.role === 'user' && lastMsg.content === userText) {
+      userMsgId = lastMsg.id;
+    } else {
+      const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
+        .run(conversationId, 'user', userText);
+      userMsgId = Number(info.lastInsertRowid);
+      // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
+      embedPromise = embedAndStore(conversationId, userMsgId, userText);
+    }
     db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
-    // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
-    embedPromise = embedAndStore(conversationId, userMsgId, userText);
   }
 
   // 3) Janela verbatim (últimas N mensagens, incluindo a que acabou de chegar)

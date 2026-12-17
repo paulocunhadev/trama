@@ -1581,6 +1581,38 @@ function setStreamingUI(on) {
   $('stopBtn').style.display = on ? '' : 'none';
 }
 
+// Indicador "está escrevendo" com tempo decorrido — mostra que o app não
+// travou enquanto o modelo pensa (a demora é do modelo, não da conexão).
+function startTyping(label) {
+  const el = document.createElement('div');
+  el.className = 'typing';
+  const t0 = Date.now();
+  const tick = () => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    el.textContent = s < 3 ? label : `${label}… ${s}s`;
+  };
+  tick();
+  el._timer = setInterval(tick, 1000);
+  $('messages').appendChild(el);
+  $('messages').scrollTop = $('messages').scrollHeight;
+  return el;
+}
+function stopTyping(el) {
+  if (!el) return;
+  if (el._timer) clearInterval(el._timer);
+  el.remove();
+}
+
+// Mensagem de erro amigável em português (o navegador devolve "Failed to
+// fetch" cru quando a conexão cai; nunca deve aparecer em inglês).
+function friendlyError(err) {
+  const raw = String((err && err.message) || 'Erro desconhecido.');
+  if (/failed to fetch|network ?error|load failed|networkerror|conex/i.test(raw)) {
+    return { text: 'A conexão com o servidor caiu. Confira sua internet e reenvie.', network: true };
+  }
+  return { text: raw, network: false };
+}
+
 /**
  * Lê a resposta SSE renderizando tokens/replace/done. Erros e abortos já
  * viram avisos na tela; devolve a bolha final (ou null se abortado).
@@ -1605,7 +1637,7 @@ async function consumeStream(res, typing, appendEl = null) {
         const obj = JSON.parse(line.slice(5).trim());
         if (obj.type === 'token') {
           if (!contentEl) {
-            typing.remove();
+            stopTyping(typing);
             if (appendEl) {
               contentEl = appendEl; // modo continuar: segue dentro da mesma bolha
             } else {
@@ -1664,11 +1696,11 @@ async function consumeStream(res, typing, appendEl = null) {
         }
       }
     }
-    typing.remove();
+    stopTyping(typing);
     if (!contentEl) contentEl = addBubble('assistant', '…', currentConv);
     return contentEl;
   } catch (err) {
-    typing.remove();
+    stopTyping(typing);
     if (err.name === 'AbortError') {
       const div = document.createElement('div');
       div.className = 'typing';
@@ -1677,17 +1709,12 @@ async function consumeStream(res, typing, appendEl = null) {
       $('messages').scrollTop = $('messages').scrollHeight;
       return null;
     }
-    let msg = err.message || 'Erro desconhecido.';
-    const network = /network error|failed to fetch|networkerror|load failed/i.test(msg);
-    if (network) {
-      msg = 'A conexão com o servidor caiu no meio da resposta. Confira sua internet e envie de novo.';
-    }
+    const { text: msg, network } = friendlyError(err);
     const div = document.createElement('div');
     div.className = 'msg error';
     div.textContent = '⚠️ ' + msg;
-    // Se parte da resposta já tinha chegado, o servidor salvou o parcial:
-    // oferecer "continuar de onde parou" em vez de obrigar a enviar de novo.
     if (network && contentEl) {
+      // Parte da resposta já tinha chegado: o servidor salvou o parcial.
       div.appendChild(document.createElement('br'));
       const cont = document.createElement('button');
       cont.className = 'btn';
@@ -1695,6 +1722,16 @@ async function consumeStream(res, typing, appendEl = null) {
       cont.textContent = '▶ Continuar de onde parou';
       cont.addEventListener('click', continueLast);
       div.appendChild(cont);
+    } else if (network) {
+      // Nada chegou: oferecer reenvio da última mensagem (sem duplicar no
+      // banco — o servidor reaproveita a mensagem quando o texto é igual).
+      div.appendChild(document.createElement('br'));
+      const re = document.createElement('button');
+      re.className = 'btn';
+      re.style.marginTop = '8px';
+      re.textContent = '🔄 Reenviar última mensagem';
+      re.addEventListener('click', resendLast);
+      div.appendChild(re);
     }
     $('messages').appendChild(div);
     return null;
@@ -1709,22 +1746,23 @@ function abortNote() {
   $('messages').scrollTop = $('messages').scrollHeight;
 }
 
-async function send() {
-  if (streaming || !currentConv) return;
-  const text = $('input').value.trim();
-  if (!text) return;
-  $('input').value = '';
-  $('input').style.height = 'auto';
+// Última mensagem enviada com sucesso no front (para o reenvio pós-queda).
+let lastSentText = '';
 
-  addBubble('user', text, currentConv);
-  $('messages').scrollTop = $('messages').scrollHeight;
+async function send(textOverride = null, reuseUserBubble = false) {
+  if (streaming || !currentConv) return;
+  const text = textOverride !== null ? textOverride : $('input').value.trim();
+  if (!text) return;
+  if (textOverride === null) {
+    $('input').value = '';
+    $('input').style.height = 'auto';
+    addBubble('user', text, currentConv);
+    $('messages').scrollTop = $('messages').scrollHeight;
+  }
+  lastSentText = text;
 
   setStreamingUI(true);
-  const typing = document.createElement('div');
-  typing.className = 'typing';
-  typing.textContent = currentChar.name + ' está escrevendo';
-  $('messages').appendChild(typing);
-  $('messages').scrollTop = $('messages').scrollHeight;
+  const typing = startTyping(currentChar.name + ' está escrevendo');
 
   activeAbort = new AbortController();
   try {
@@ -1741,12 +1779,23 @@ async function send() {
     }
     await consumeStream(res, typing);
   } catch (err) {
-    typing.remove();
+    stopTyping(typing);
     if (err.name === 'AbortError') abortNote();
     else {
+      const { text: msg, network } = friendlyError(err);
       const div = document.createElement('div');
       div.className = 'msg error';
-      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      div.textContent = '⚠️ ' + msg;
+      if (network) {
+        // Conexão caiu antes/do meio da resposta: oferecer reenvio.
+        div.appendChild(document.createElement('br'));
+        const re = document.createElement('button');
+        re.className = 'btn';
+        re.style.marginTop = '8px';
+        re.textContent = '🔄 Reenviar última mensagem';
+        re.addEventListener('click', resendLast);
+        div.appendChild(re);
+      }
       $('messages').appendChild(div);
     }
   } finally {
@@ -1757,15 +1806,19 @@ async function send() {
   }
 }
 
+// Reenvio pós-queda: remove avisos de erro antigos e reenvia a mesma
+// mensagem sem criar bolha nova (o servidor reaproveita a linha existente).
+function resendLast() {
+  if (!lastSentText || streaming) return;
+  $('messages').querySelectorAll('.msg.error').forEach((n) => n.remove());
+  send(lastSentText, true);
+}
+
 // "Regerar": apaga a última resposta no servidor e gera outra em streaming.
 async function regenerate() {
   if (streaming || !currentConv) return;
   setStreamingUI(true);
-  const typing = document.createElement('div');
-  typing.className = 'typing';
-  typing.textContent = currentChar.name + ' está reescrevendo';
-  $('messages').appendChild(typing);
-  $('messages').scrollTop = $('messages').scrollHeight;
+  const typing = startTyping(currentChar.name + ' está reescrevendo');
   // Tira a última bolha da tela; o servidor também apaga a mensagem no banco.
   const bubbles = $('messages').querySelectorAll('.msg.assistant');
   if (bubbles.length) bubbles[bubbles.length - 1].remove();
@@ -1783,12 +1836,22 @@ async function regenerate() {
     }
     await consumeStream(res, typing);
   } catch (err) {
-    typing.remove();
+    stopTyping(typing);
     if (err.name === 'AbortError') abortNote();
     else {
+      const { text: msg, network } = friendlyError(err);
       const div = document.createElement('div');
       div.className = 'msg error';
-      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      div.textContent = '⚠️ ' + msg;
+      if (network) {
+        div.appendChild(document.createElement('br'));
+        const retry = document.createElement('button');
+        retry.className = 'btn';
+        retry.style.marginTop = '8px';
+        retry.textContent = '🔄 Tentar de novo';
+        retry.addEventListener('click', regenerate);
+        div.appendChild(retry);
+      }
       $('messages').appendChild(div);
     }
   } finally {
@@ -1809,11 +1872,7 @@ async function continueLast() {
   const appendEl = lastDiv ? [...lastDiv.children].find((n) => !n.classList.contains('who')) : null;
   if (!appendEl) return;
   setStreamingUI(true);
-  const typing = document.createElement('div');
-  typing.className = 'typing';
-  typing.textContent = (currentChar ? currentChar.name : 'A personagem') + ' está continuando';
-  $('messages').appendChild(typing);
-  $('messages').scrollTop = $('messages').scrollHeight;
+  const typing = startTyping((currentChar ? currentChar.name : 'A personagem') + ' está continuando');
 
   activeAbort = new AbortController();
   try {
@@ -1828,12 +1887,22 @@ async function continueLast() {
     }
     await consumeStream(res, typing, appendEl);
   } catch (err) {
-    typing.remove();
+    stopTyping(typing);
     if (err.name === 'AbortError') abortNote();
     else {
+      const { text: msg, network } = friendlyError(err);
       const div = document.createElement('div');
       div.className = 'msg error';
-      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      div.textContent = '⚠️ ' + msg;
+      if (network) {
+        div.appendChild(document.createElement('br'));
+        const retry = document.createElement('button');
+        retry.className = 'btn';
+        retry.style.marginTop = '8px';
+        retry.textContent = '▶ Tentar continuar de novo';
+        retry.addEventListener('click', continueLast);
+        div.appendChild(retry);
+      }
       $('messages').appendChild(div);
     }
   } finally {
@@ -1871,11 +1940,7 @@ async function refromFrom(msgId) {
     const idx = all.findIndex((n) => n === anchor);
     for (let i = idx + 1; i < all.length; i++) all[i].remove();
   }
-  const typing = document.createElement('div');
-  typing.className = 'typing';
-  typing.textContent = (currentChar ? currentChar.name : 'A personagem') + ' está reescrevendo a história';
-  box.appendChild(typing);
-  box.scrollTop = box.scrollHeight;
+  const typing = startTyping((currentChar ? currentChar.name : 'A personagem') + ' está reescrevendo a história');
 
   activeAbort = new AbortController();
   try {
@@ -1892,12 +1957,22 @@ async function refromFrom(msgId) {
     }
     await consumeStream(res, typing);
   } catch (err) {
-    typing.remove();
+    stopTyping(typing);
     if (err.name === 'AbortError') abortNote();
     else {
+      const { text: msg, network } = friendlyError(err);
       const div = document.createElement('div');
       div.className = 'msg error';
-      div.textContent = '⚠️ ' + (err.message || 'Erro desconhecido.');
+      div.textContent = '⚠️ ' + msg;
+      if (network) {
+        div.appendChild(document.createElement('br'));
+        const retry = document.createElement('button');
+        retry.className = 'btn';
+        retry.style.marginTop = '8px';
+        retry.textContent = '🔄 Tentar de novo';
+        retry.addEventListener('click', () => refromFrom(msgId));
+        div.appendChild(retry);
+      }
       $('messages').appendChild(div);
     }
   } finally {
