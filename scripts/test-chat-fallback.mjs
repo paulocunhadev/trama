@@ -16,6 +16,7 @@ const CF_PORT = 3992;
 let nimMode = 'ok'; // ok | 503 | 500 | drop-after-token
 let cfCalls = 0;
 let nimCalls = 0;
+let cfLastBody = null; // corpo recebido pelo Cloudflare (para auditar o contexto)
 
 const nimDummy = http.createServer((req, res) => {
     nimCalls += 1;
@@ -53,6 +54,7 @@ const cfDummy = http.createServer((req, res) => {
             res.writeHead(404); return res.end();
         }
         const j = JSON.parse(body || '{}');
+        cfLastBody = j;
         if (j.stream) {
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
             res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'CF-STREAM-OK' } }] })}\n\n`);
@@ -118,6 +120,24 @@ try {
     nimMode = 'ok';
     const r4 = await nim.chatStream([{ role: 'user', content: 'oi' }]);
     check('NIM saudável responde direto', r4.content === 'NIM-OK');
+
+    // 5) O fallback recebe TODO o contexto (personagem + histórico + memória),
+    //    exatamente o mesmo pacote que ia para a NIM — sem isso ele alucina.
+    nimMode = '503';
+    cfLastBody = null;
+    const contexto = [
+        { role: 'system', content: 'VOCE-É-A-PERSONAGEM: persona, cenario e bio do usuario...' },
+        { role: 'system', content: 'MEMORIA: fatos e pontos importantes da conversa...' },
+        { role: 'user', content: 'primeira mensagem dela' },
+        { role: 'assistant', content: 'primeira resposta do personagem' },
+        { role: 'user', content: 'SEGUNDA-MENSAGEM-ATUAL' },
+    ];
+    const r5 = await nim.chatStream(contexto, {});
+    const ctxOk = cfLastBody
+        && JSON.stringify(cfLastBody.messages) === JSON.stringify(contexto)
+        && cfLastBody.model !== 'nvidia/modelo-teste'; // trocou de modelo, não de contexto
+    check('fallback recebe TODO o contexto das mensagens anteriores', ctxOk,
+        cfLastBody ? `${cfLastBody.messages.length} mensagens, modelo=${cfLastBody.model}` : 'sem corpo');
 } catch (err) {
     check('execução sem exceção (' + err.message + ')', false);
 }
