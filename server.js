@@ -209,6 +209,13 @@ async function generateCoverImage(prompt) {
 
 // ---------- consultas ----------
 
+/** Quem pode gerenciar um personagem: o admin sempre; o usuário dono,
+ *  quando a ficha tem dono (fichas legadas sem dono são do admin). */
+function canManageCharacter(character, user, isAdmin) {
+  if (isAdmin) return true;
+  return character.user_id !== null && character.user_id === user.id;
+}
+
 const qCharacters = db.prepare(`
   SELECT ch.*,
          (SELECT COUNT(*) FROM messages m JOIN conversations cv ON cv.id = m.conversation_id
@@ -519,13 +526,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/characters' && req.method === 'POST') {
-      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem criar personagens.' });
+      // Qualquer conta logada pode criar personagem; a ficha fica com o criador.
       const body = await readBody(req);
       const name = String(body.name || '').trim();
       const persona = String(body.persona || '').trim();
       if (!name || !persona) return sendJson(res, 400, { error: 'Campos obrigatórios: name, persona.' });
       const info = db.prepare(
-        'INSERT INTO characters (name, tagline, genre, era, persona, scenario, greeting, examples) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO characters (name, tagline, genre, era, persona, scenario, greeting, examples, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(
         name.slice(0, 120),
         String(body.tagline || '').slice(0, 300),
@@ -534,7 +541,8 @@ const server = http.createServer(async (req, res) => {
         persona,
         String(body.scenario || '').slice(0, 2000),
         String(body.greeting || '').slice(0, 2000),
-        String(body.examples || '').slice(0, 4000)
+        String(body.examples || '').slice(0, 4000),
+        user.id
       );
       return sendJson(res, 201, qCharacter.get(Number(info.lastInsertRowid)));
     }
@@ -543,15 +551,17 @@ const server = http.createServer(async (req, res) => {
     const charCover = p.match(/^\/api\/characters\/(\d+)\/cover$/);
     if (charCover) {
       const charId = Number(charCover[1]);
-      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem gerenciar capas.' });
+      const character = qCharacter.get(charId);
+      if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      if (!canManageCharacter(character, user, isAdmin)) {
+        return sendJson(res, 403, { error: 'Somente o dono ou administradores podem gerenciar capas.' });
+      }
 
       if (req.method === 'POST') {
         const body = await readBody(req, 8 * 1024 * 1024);
         return setCover(res, charId, body.image);
       }
       if (req.method === 'DELETE') {
-        const character = qCharacter.get(charId);
-        if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
         removeCoverFile(character.cover_image);
         db.prepare("UPDATE characters SET cover_image = '' WHERE id = ?").run(charId);
         return sendJson(res, 200, qCharacter.get(charId));
@@ -560,13 +570,15 @@ const server = http.createServer(async (req, res) => {
 
     // POST /api/characters/:id/cover-generate — gera a capa a partir da
     // descrição (prompt composto da ficha); o corpo pode traz os campos
-    // atuais do formulário para gerar sem salvar primeiro. Só admin.
+    // atuais do formulário para gerar sem salvar primeiro. Dono ou admin.
     const charGen = p.match(/^\/api\/characters\/(\d+)\/cover-generate$/);
     if (charGen && req.method === 'POST') {
       const charId = Number(charGen[1]);
-      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem gerar capas.' });
       const character = qCharacter.get(charId);
       if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      if (!canManageCharacter(character, user, isAdmin)) {
+        return sendJson(res, 403, { error: 'Somente o dono ou administradores podem gerar capas.' });
+      }
       const body = await readBody(req);
       const pick = (field, max) =>
         String(body[field] !== undefined ? body[field] : character[field] ?? '').trim().slice(0, max);
@@ -585,16 +597,18 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // /api/characters/:id  (PUT/DELETE — só admin)
+    // /api/characters/:id  (PUT/DELETE — dono ou admin)
     const charEdit = p.match(/^\/api\/characters\/(\d+)$/);
     if (charEdit) {
       const charId = Number(charEdit[1]);
-      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem gerenciar personagens.' });
+      const current = qCharacter.get(charId);
+      if (!current) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      if (!canManageCharacter(current, user, isAdmin)) {
+        return sendJson(res, 403, { error: 'Somente o dono ou administradores podem gerenciar este personagem.' });
+      }
 
       if (req.method === 'PUT') {
         const body = await readBody(req);
-        const current = qCharacter.get(charId);
-        if (!current) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
         const name = body.name !== undefined ? String(body.name).trim() : current.name;
         const persona = body.persona !== undefined ? String(body.persona).trim() : current.persona;
         if (!name || !persona) return sendJson(res, 400, { error: 'name e persona não podem ficar vazios.' });
@@ -618,8 +632,6 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'DELETE') {
-        const current = qCharacter.get(charId);
-        if (!current) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
         removeCoverFile(current.cover_image);
         // memórias sem FK caem junto manualmente; conversas/messages caem em cascata
         db.prepare(

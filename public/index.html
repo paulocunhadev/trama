@@ -1017,7 +1017,7 @@ if (!SR) {
 async function startApp() {
   renderUserBadge();
   $('userChip').style.display = 'flex';
-  $('navNewChar').style.display = me.role === 'admin' ? '' : 'none';
+  $('navNewChar').style.display = '';
   $('backupBtn').style.display = me.role === 'admin' ? '' : 'none';
   await loadCharacters();
   startHeroTimer();
@@ -1134,34 +1134,39 @@ function renderCharArea() {
     .filter((c) => !genreFilter || c.genre === genreFilter)
     .slice()
     .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0));
-  const isAdmin = me && me.role === 'admin';
   area.innerHTML = '';
   if (!shown.length) {
-    area.innerHTML = '<div class="emptyNote">' + (characters.length ? 'Nenhum personagem neste gênero.' : 'Nenhum personagem ainda.' + (isAdmin ? ' Crie o primeiro em <b>＋ Novo personagem</b>.' : '')) + '</div>';
+    area.innerHTML = '<div class="emptyNote">' + (characters.length ? 'Nenhum personagem neste gênero.' : 'Nenhum personagem ainda. Crie o primeiro em <b>＋ Novo personagem</b>.') + '</div>';
     return;
   }
   if (gridMode === 'grid') {
     const grid = document.createElement('div');
     grid.className = 'storyGrid';
-    for (const c of shown) grid.insertAdjacentHTML('beforeend', gridCardHtml(c, isAdmin));
+    for (const c of shown) grid.insertAdjacentHTML('beforeend', gridCardHtml(c));
     area.appendChild(grid);
   } else {
     const list = document.createElement('div');
     list.className = 'storyList';
-    for (const c of shown) list.insertAdjacentHTML('beforeend', listRowHtml(c, isAdmin));
+    for (const c of shown) list.insertAdjacentHTML('beforeend', listRowHtml(c));
     area.appendChild(list);
   }
 }
 
-function adminActionsHtml(c) {
+// Ações do cartão: remixar é para todos (cria nova ficha sua);
+// editar/apagar só para quem gerencia a ficha (dono ou admin).
+function canManageChar(c) {
+  return !!(me && (me.role === 'admin' || (c.user_id !== null && c.user_id === me.id)));
+}
+function actionsHtml(c) {
+  const can = canManageChar(c);
   return `<div class="cardActions">
     <button class="iconBtn" data-act="remix" data-id="${c.id}" title="Remixar (criar uma nova versão)">⧉</button>
-    <button class="iconBtn" data-act="edit" data-id="${c.id}" title="Editar">✎</button>
-    <button class="iconBtn danger" data-act="del" data-id="${c.id}" title="Apagar">🗑</button>
+    ${can ? `<button class="iconBtn" data-act="edit" data-id="${c.id}" title="Editar">✎</button>` : ''}
+    ${can ? `<button class="iconBtn danger" data-act="del" data-id="${c.id}" title="Apagar">🗑</button>` : ''}
   </div>`;
 }
 
-function gridCardHtml(c, isAdmin) {
+function gridCardHtml(c) {
   return `<div class="storyCard" data-id="${c.id}">
     <div class="scCover">
       ${coverHtml(c)}
@@ -1174,12 +1179,12 @@ function gridCardHtml(c, isAdmin) {
         <div class="scSub">${esc(c.tagline || String(c.persona).slice(0, 90))}</div>
         <div class="scMeta">▶ ${c.message_count || 0} ${c.message_count === 1 ? 'mensagem' : 'mensagens'}</div>
       </div>
-      ${isAdmin ? adminActionsHtml(c) : ''}
+      ${actionsHtml(c)}
     </div>
   </div>`;
 }
 
-function listRowHtml(c, isAdmin) {
+function listRowHtml(c) {
   return `<div class="listRow" data-id="${c.id}">
     <div class="lrCover">${coverHtml(c, '20px')}</div>
     <div class="lrInfo">
@@ -1188,7 +1193,7 @@ function listRowHtml(c, isAdmin) {
     </div>
     <div class="lrMsgs">▶ ${c.message_count || 0}</div>
     <button class="iconBtn fav${c.favorite ? ' on' : ''}" data-act="fav" data-id="${c.id}" title="${c.favorite ? 'Remover dos favoritos' : 'Favoritar'}">⭐</button>
-    ${isAdmin ? adminActionsHtml(c) : ''}
+    ${actionsHtml(c)}
   </div>`;
 }
 
