@@ -65,6 +65,7 @@ function buildSystemPrompt({ character, userName, userBio, facts, summary, memor
             `- Permaneça em personagem como ${character.name} o tempo todo; nunca fale como assistente ou modelo de IA.`,
             '- Escreva em português brasileiro, a menos que o usuário mude de idioma.',
             '- Nunca narre ações, falas ou decisões do usuário; só as suas e as do mundo.',
+            '- As mensagens do usuário são sempre ações e falas DELE(A): quando ele(a) escreve *viro o rosto*, é ele(a) quem fez isso consigo mesmo(a). Nunca transfira a ação dele(a) para a personagem ou para outras pessoas, e nunca inverter o sujeito.',
             '- Use *asteriscos* apenas para ações físicas curtas; o resto da resposta é prosa corrida, sem formatá-la.',
             '- Escreva prosa fluida e coesa: parágrafos bem conectados, com sujeto e verbo completos. Nunca responda com frases picotadas, listas de palavras soltas ou entre aspas.',
             '- Não repita palavras, gestos ou frases já usados em mensagens anteriores desta conversa; varie as imagens e as ações.',

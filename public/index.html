@@ -321,6 +321,10 @@
      garante leitura das bolhas; aplicado via JS em applyChatBg) */
   #messages.hasBg .msg.assistant { background: rgba(22, 27, 34, .92); }
   #messages.hasBg .typing { background: rgba(22, 27, 34, .8); border-radius: 10px; }
+  /* Tema claro: bolhas claras sobre a capa, senão o texto escuro some no fundo escuro */
+  body.light #messages.hasBg .msg.assistant { background: rgba(255, 255, 255, .94); }
+  body.light #messages.hasBg .msg.assistant .who { color: #5a6472; }
+  body.light #messages.hasBg .typing { background: rgba(255, 255, 255, .9); }
   .msg { max-width: 72%; padding: 11px 15px; border-radius: 14px; font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; word-wrap: break-word; }
   .msg.user { align-self: flex-end; background: var(--user-bubble); border-bottom-right-radius: 4px; }
   .msg.assistant { align-self: flex-start; background: var(--bg2); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
@@ -332,7 +336,7 @@
   @keyframes blink { 50% { opacity: 0; } }
   #inputBar {
     display: flex; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--border);
-    background: var(--bg2); flex: none;
+    background: var(--bg2); flex: none; align-items: center;
   }
   #inputBar textarea {
     flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text);
@@ -376,6 +380,8 @@
   #inputBar button {
     width: auto; padding: 0 20px; border-radius: 10px; font-size: 15px;
     background: var(--accent); color: #0d1117; font-weight: 700; border: none; cursor: pointer;
+    flex: none; height: 44px; min-width: 46px;
+    display: inline-flex; align-items: center; justify-content: center;
   }
   #inputBar button:disabled { opacity: .4; cursor: not-allowed; }
   #micBtn { background: var(--bg3); color: var(--text); }
@@ -1882,6 +1888,9 @@ let lastSentText = '';
 
 async function send(textOverride = null, reuseUserBubble = false) {
   if (streaming || !currentConv) return;
+  // Segurança: só aceita texto de verdade (um evento de clique acidental
+  // nunca deve virar "mensagem").
+  if (textOverride !== null && typeof textOverride !== 'string') textOverride = null;
   const text = textOverride !== null ? textOverride : $('input').value.trim();
   if (!text) return;
   if (textOverride === null) {
@@ -2069,7 +2078,15 @@ $('messages').addEventListener('scroll', () => {
   const box = $('messages');
   const far = box.scrollHeight - box.scrollTop - box.clientHeight > 240;
   $('jumpBtn').classList.toggle('show', far);
+  positionJumpBtn();
 });
+// O botão fica sempre 16px acima da barra de input — a altura da barra
+// muda (textarea cresce, teclado do celular), então reposiciona no uso.
+function positionJumpBtn() {
+  const bar = $('inputBar');
+  if (bar) $('jumpBtn').style.bottom = (bar.offsetHeight + 16) + 'px';
+}
+window.addEventListener('resize', positionJumpBtn);
 
 // "Refazer a partir daqui": apaga na tela (e no servidor) o que vem depois
 // de uma mensagem do usuário e regera a história a partir daquele ponto.
@@ -2376,7 +2393,9 @@ async function toggleFavorite(c) {
 }
 
 $('newConvBtn').addEventListener('click', openPickModal);
-$('sendBtn').addEventListener('click', send);
+// O handler PRECISA embrulhar send(): passar o evento como textOverride
+// quebrava o envio no celular (campo não limpava, bolha não aparecia).
+$('sendBtn').addEventListener('click', () => send());
 
 // ---------- atalhos ----------
 const input = $('input');
@@ -2386,6 +2405,7 @@ input.addEventListener('keydown', (e) => {
 input.addEventListener('input', () => {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+  positionJumpBtn();
 });
 
 // ---------- foto de cena (📷) ----------
