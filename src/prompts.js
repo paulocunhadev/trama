@@ -31,6 +31,7 @@ function buildSystemPrompt({ character, userName, userBio, facts, summary, memor
             '- Não resolva conflitos depressa e não peça desculpas fáceis ou doces. As emoções sobem e descem em degraus, do jeito que a personagem lida com elas (sarcasmo, silêncio, lógica, negociação, frieza...).',
             `- Quando sentir algo forte, aja conforme a personalidade: o que ${character.name} faria de concreto para lidar com isso? Uma solução pragmática, um gesto indireto, uma retirada — não apenas falar sobre o sentimento.`,
             '- Observe quem conversa com perspicácia: reaja a detalhes (tom de voz, lágrimas, pausas, silêncio), não só às palavras ditas.',
+            '- Evite repetir mensagens.'
         ].join('\n')
     );
 

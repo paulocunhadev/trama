@@ -55,6 +55,12 @@
   .cat { color: var(--muted); }
   .meta { color: var(--muted); font-size: 12px; }
   #empty { padding: 30px; text-align: center; color: var(--muted); }
+  #usage { margin-bottom: 16px; }
+  #usage .card { padding: 14px 16px; }
+  #usage h2 { font-size: 14px; margin-bottom: 8px; }
+  #usage .totals { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  #usage .totals b { color: var(--text); }
+  #usage table { font-size: 12.5px; }
   #denied {
     max-width: 420px; margin: 60px auto; text-align: center;
     background: var(--bg2); border: 1px solid var(--border); border-radius: 14px; padding: 30px;
@@ -86,6 +92,16 @@
     <button id="refreshBtn">↻ Atualizar</button>
   </header>
   <div id="stats"></div>
+  <div id="usage" style="display:none">
+    <div class="card">
+      <h2>📊 Uso de tokens</h2>
+      <div class="totals" id="usageTotals"></div>
+      <table>
+        <thead><tr><th>Personagem</th><th>Conversas</th><th>Tokens</th></tr></thead>
+        <tbody id="usageRows"></tbody>
+      </table>
+    </div>
+  </div>
   <div class="card">
     <table>
       <thead><tr><th>Quando</th><th>Nível</th><th>Categoria</th><th>Mensagem</th></tr></thead>
@@ -164,6 +180,21 @@ function setAuto(on) {
   if (on) autoTimer = setInterval(loadLogs, 5000);
 }
 
+async function loadUsage() {
+  try {
+    const r = await fetch('/api/admin/usage');
+    if (!r.ok) return;
+    const j = await r.json();
+    const t = j.totals || {};
+    $('usage').style.display = '';
+    $('usageTotals').innerHTML =
+      `<b>${t.conversations || 0}</b> conversas · <b>${t.messages || 0}</b> mensagens · <b>${Number(t.tokens || 0).toLocaleString('pt-BR')}</b> tokens no total`;
+    $('usageRows').innerHTML = (j.by_char || [])
+      .map((c) => `<tr><td>${esc(c.name)}</td><td>${c.conversations}</td><td>${Number(c.tokens).toLocaleString('pt-BR')}</td></tr>`)
+      .join('');
+  } catch { /* uso é acessório; o resto da página segue */ }
+}
+
 $('refreshBtn').addEventListener('click', loadLogs);
 $('fLevel').addEventListener('change', loadLogs);
 $('fCat').addEventListener('change', loadLogs);
@@ -175,7 +206,7 @@ $('auto').addEventListener('change', (ev) => setAuto(ev.target.checked));
   if (me.status === 401) return showDenied('Faça login no app primeiro.');
   const u = await me.json().catch(() => null);
   if (!u || u.role !== 'admin') return showDenied('Esta página é só do administrador.');
-  await loadLogs();
+  await Promise.all([loadLogs(), loadUsage()]);
 })();
 </script>
 </body>

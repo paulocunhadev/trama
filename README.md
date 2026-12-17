@@ -82,6 +82,29 @@ acessam pelo IP do computador (o banner ao iniciar mostra o endereço, ex.:
 `http://192.168.2.5:3000`). No Windows, permita o Node no Firewall na primeira
 pergunta. Para aceitar somente o computador, use `HOST=127.0.0.1` no `.env`.
 
+### Fora de casa: acesso remoto com Tailscale
+
+Para usar o Trama de qualquer lugar sem expor o servidor à internet aberta,
+o caminho mais simples e seguro é o [Tailscale](https://tailscale.com)
+(rede privada entre seus aparelhos, grátis para uso pessoal):
+
+1. Instale o Tailscale no servidor e nos celulares (`1.800.555.1234`-style
+   conta Google/Microsoft serve).
+2. No servidor: `tailscale up` (Windows: app da barra de tarefas).
+3. No celular, abra o app do Tailscale e conecte.
+4. Acesse `http://<nome-do-servidor>:3000` — o Trama responde como se vocês
+   estivessem na mesma rede, em qualquer lugar.
+
+Nada de abrir porta no roteador: o tráfego vai criptografado pela rede do
+Tailscale (WireGuard) e o `REGISTER_CODE` continua protegendo o cadastro.
+
+### App instalável (PWA)
+
+O Trama pode ser instalado na tela inicial do celular (Chrome/Android: menu
+⋮ → "Adicionar à tela inicial"; iPhone: Safari → Compartilhar → "Adicionar
+à Tela de Início"). Ele abre em tela cheia com o ícone do Trama, e funciona
+com cache de reserva quando o servidor está fora por instantes.
+
 ## Configuração (`.env`)
 
 | Variável | Padrão | Descrição |
@@ -155,6 +178,12 @@ trama/
 | PUT | `/api/conversations/:id/title` | dono | título próprio da história |
 | GET | `/api/conversations/:id/memory` | dono | fatos + resumo rolante |
 | GET | `/api/conversations/:id/export` | dono | exporta a conversa em .txt |
+| GET | `/api/conversations/search?q=` | logado | busca profunda em todas as mensagens |
+| POST | `/api/conversations/:id/scene-photo` | dono | gera imagem anime do momento (📷) |
+| GET/POST | `/api/conversations/:id/checkpoints` | dono | lista/cria pontos de save |
+| POST | `/api/conversations/:id/checkpoints/:id/restore` | dono | volta a história ao ponto |
+| GET | `/api/chat/status` | logado | cadeia de provedores de chat (badge) |
+| GET | `/api/admin/usage` | admin | uso de tokens por personagem |
 
 ## Modelos
 

@@ -1,0 +1,14 @@
+{
+  "name": "Trama — Roleplay com memória",
+  "short_name": "Trama",
+  "description": "Roleplay imersivo local com memória persistente e capas geradas.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    { "src": "/icon-512.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any" },
+    { "src": "/icon-512.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "maskable" }
+  ]
+}

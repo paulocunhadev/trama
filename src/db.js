@@ -97,6 +97,16 @@ CREATE TABLE IF NOT EXISTS favorites (
   character_id  INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
   PRIMARY KEY (user_id, character_id)
 );
+
+-- Pontos de save: marcam um momento da história para poder voltar depois.
+CREATE TABLE IF NOT EXISTS checkpoints (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id   INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  message_id        INTEGER NOT NULL,
+  label             TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ckpt_conv ON checkpoints(conversation_id);
 `);
 
 // ---------- Migração: colunas genre/era (bancos criados antes do Trama) ----------

@@ -507,6 +507,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/admin') {
       return serveStatic(res, path.join(PUBLIC_DIR, 'admin.html'), 'text/html; charset=utf-8');
     }
+    // PWA: manifesto e service worker (instalável na tela inicial do celular)
+    if (req.method === 'GET' && p === '/manifest.webmanifest') {
+      return serveStatic(res, path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'application/manifest+json; charset=utf-8');
+    }
+    if (req.method === 'GET' && p === '/sw.js') {
+      return serveStatic(res, path.join(PUBLIC_DIR, 'sw.js'), 'application/javascript; charset=utf-8');
+    }
 
     // ---- capas (imagens) ----
     if (req.method === 'GET' && p.startsWith('/covers/')) {
@@ -628,6 +635,18 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/models' && req.method === 'GET') {
       return sendJson(res, 200, { models: await nim.listModels() });
+    }
+
+    // GET /api/chat/status — cadeia de provedores configurada (para o badge
+    // do cabeçalho do chat; só nomes, nenhuma credencial).
+    if (p === '/api/chat/status' && req.method === 'GET') {
+      const providers = nim.chatProviders();
+      return sendJson(res, 200, {
+        providers,
+        primary: providers[0] || null,
+        fallback_on: providers.length > 1,
+        chat_model: nim.CHAT_MODEL,
+      });
     }
 
     if (p === '/api/characters' && req.method === 'GET') {
@@ -1079,6 +1098,173 @@ const server = http.createServer(async (req, res) => {
       db.prepare('DELETE FROM facts WHERE conversation_id = ?').run(convId);
       db.prepare('DELETE FROM conversations WHERE id = ?').run(convId);
       return sendJson(res, 200, { ok: true, deleted: convId });
+    }
+
+    // GET /api/conversations/search?q= — busca profunda em TODAS as mensagens
+    // das suas conversas (e das órfãs), com trecho ao redor da ocorrência.
+    const searchM = p === '/api/conversations/search' && req.method === 'GET';
+    if (searchM) {
+      const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+      if (q.length < 2) return sendJson(res, 200, { results: [] });
+      const rows = db.prepare(`
+        SELECT m.id AS message_id, m.conversation_id, m.role, m.content, m.created_at,
+               c.title AS conv_title, c.user_name, ch.name AS character_name
+        FROM messages m
+        JOIN conversations c ON c.id = m.conversation_id
+        JOIN characters ch ON ch.id = c.character_id
+        WHERE (c.user_id = ? OR c.user_id IS NULL) AND m.content LIKE ?
+        ORDER BY m.id DESC LIMIT 40
+      `).all(user.id, '%' + q + '%');
+      // recorte com contexto ao redor do trecho encontrado
+      const results = rows.map((r) => {
+        const idx = r.content.toLowerCase().indexOf(q.toLowerCase());
+        const start = Math.max(0, idx - 60);
+        const end = Math.min(r.content.length, idx + q.length + 80);
+        return {
+          message_id: r.message_id,
+          conversation_id: r.conversation_id,
+          character_name: r.character_name,
+          conv_title: r.conv_title,
+          role: r.role,
+          created_at: r.created_at,
+          snippet: (start > 0 ? '…' : '') + r.content.slice(start, end) + (end < r.content.length ? '…' : ''),
+        };
+      });
+      return sendJson(res, 200, { results });
+    }
+
+    // POST /api/conversations/:id/scene-photo — gera uma "foto da cena" no
+    // estilo anime a partir do momento atual da história e a envia como
+    // mensagem da personagem: "[scene:/covers/arquivo]\nlegenda opcional".
+    const sceneM = p.match(/^\/api\/conversations\/(\d+)\/scene-photo$/);
+    if (sceneM && req.method === 'POST') {
+      const convId = Number(sceneM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const character = qCharacter.get(conv.character_id);
+      if (!character) return sendJson(res, 404, { error: 'Personagem não encontrado.' });
+      const body = await readBody(req);
+      const beat = String(body.caption || '').trim().slice(0, 200);
+      const recent = db.prepare(
+        'SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 4'
+      ).all(convId).reverse();
+      const sceneBits = recent
+        .map((m) => `${m.role === 'user' ? (conv.user_name || 'Você') : character.name}: ${String(m.content).slice(0, 200)}`)
+        .join('\n');
+      const prompt = [
+        `anime style scene illustration of ${character.name}, ${character.tagline || ''}`.replace(/,\s*$/, ''),
+        character.scenario ? `setting: ${character.scenario.slice(0, 300)}` : '',
+        character.appearance ? `appearance: ${character.appearance.slice(0, 200)}` : '',
+        beat ? `captured moment: ${beat}` : `the most dramatic recent moment of this scene:\n${sceneBits}`.slice(0, 700),
+        `${IMAGE_STYLE}, wide scene composition, cinematic lighting, no text, no watermark`,
+      ].filter(Boolean).join(', ');
+      try {
+        const dataUrl = await generateCoverImage(prompt);
+        const dm = /^data:image\/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+        if (!dm) throw new Error('formato de imagem inesperado do provedor');
+        const buf = Buffer.from(dm[2].replace(/\s+/g, ''), 'base64');
+        if (buf.length > 5 * 1024 * 1024) throw new Error('imagem gerada grande demais');
+        const file = `scene-${convId}-${crypto.randomBytes(4).toString('hex')}.${dm[1].replace('jpeg', 'jpg')}`;
+        fs.writeFileSync(path.join(COVERS_DIR, file), buf);
+        const url = '/covers/' + file;
+        const content = `[scene:${url}]` + (beat ? `\n${beat}` : '');
+        const msgId = memory.saveReply(convId, content);
+        log.info('cover', `foto de cena gerada (conversa ${convId})`);
+        return sendJson(res, 200, { message_id: msgId, image: url, content });
+      } catch (err) {
+        log.error('cover', `foto de cena falhou (conversa ${convId})`, err.message);
+        return sendJson(res, 502, { error: 'Não consegui tirar a foto da cena: ' + err.message });
+      }
+    }
+
+    // ---- Pontos de save (checkpoints da história) ----
+    // Marcam um momento para poder "voltar aqui" depois, tipo checkpoint de jogo.
+    const ckptBaseM = p.match(/^\/api\/conversations\/(\d+)\/checkpoints(\/(\d+)(\/restore)?)?$/);
+    if (ckptBaseM) {
+      const convId = Number(ckptBaseM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const ckptId = ckptBaseM[3] ? Number(ckptBaseM[3]) : null;
+
+      if (req.method === 'GET') {
+        const list = db.prepare(
+          `SELECT cp.id, cp.message_id, cp.label, cp.created_at, m.role AS anchor_role,
+                  substr(m.content, 1, 120) AS anchor_preview
+           FROM checkpoints cp LEFT JOIN messages m ON m.id = cp.message_id
+           WHERE cp.conversation_id = ? ORDER BY cp.id DESC`
+        ).all(convId);
+        return sendJson(res, 200, { checkpoints: list });
+      }
+
+      // POST .../checkpoints/:id/restore — volta a história ao ponto.
+      // (Precisa ser checado antes da criação genérica de checkpoint.)
+      if (req.method === 'POST' && ckptId && ckptBaseM[4] === '/restore') {
+        const cp = db.prepare('SELECT * FROM checkpoints WHERE id = ? AND conversation_id = ?').get(ckptId, convId);
+        if (!cp) return sendJson(res, 404, { error: 'Ponto não encontrado.' });
+        // Apaga mensagens posteriores (e embeddings) — a história volta ao ponto.
+        const later = db.prepare('SELECT id FROM messages WHERE conversation_id = ? AND id > ?').all(convId, cp.message_id);
+        for (const mRow of later) db.prepare('DELETE FROM embeddings WHERE message_id = ?').run(mRow.id);
+        db.prepare('DELETE FROM messages WHERE conversation_id = ? AND id > ?').run(convId, cp.message_id);
+        // Resumo/pontos extraídos além do ponto deixam de fazer sentido.
+        if (Number(conv.summary_upto_id) > cp.message_id || Number(conv.points_upto_id) > cp.message_id) {
+          db.prepare("UPDATE conversations SET summary = '', summary_upto_id = 0, points_upto_id = 0 WHERE id = ?").run(convId);
+        }
+        db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(convId);
+        log.info('chat', `história restaurada ao ponto ${ckptId} (conversa ${convId})`);
+        return sendJson(res, 200, { ok: true, restored_to: cp.message_id });
+      }
+
+      if (req.method === 'POST') {
+        const body = await readBody(req).catch(() => ({}));
+        // Âncora: mensagem informada ou a última da conversa.
+        let anchorId = Number(body.message_id) || 0;
+        if (!anchorId) {
+          const last = db.prepare('SELECT id FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(convId);
+          if (!last) return sendJson(res, 400, { error: 'A conversa ainda não tem mensagens para marcar.' });
+          anchorId = last.id;
+        } else {
+          const ok = db.prepare('SELECT 1 AS x FROM messages WHERE id = ? AND conversation_id = ?').get(anchorId, convId);
+          if (!ok) return sendJson(res, 400, { error: 'Mensagem não pertence a esta conversa.' });
+        }
+        const label = String(body.label || '').trim().slice(0, 80);
+        const info = db.prepare(
+          'INSERT INTO checkpoints (conversation_id, message_id, label) VALUES (?, ?, ?)'
+        ).run(convId, anchorId, label);
+        return sendJson(res, 201, { id: Number(info.lastInsertRowid), message_id: anchorId, label });
+      }
+
+      if (ckptId) {
+        if (req.method === 'DELETE') {
+          db.prepare('DELETE FROM checkpoints WHERE id = ? AND conversation_id = ?').run(ckptId, convId);
+          return sendJson(res, 200, { ok: true });
+        }
+      }
+    }
+
+    // GET /api/admin/usage — consumo agregado (painel admin): tokens por
+    // conversa e por personagem, totais gerais.
+    if (p === '/api/admin/usage' && req.method === 'GET') {
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem ver o uso.' });
+      const totals = db.prepare(`
+        SELECT COUNT(*) AS conversations,
+               COALESCE(SUM(tokens_used), 0) AS tokens,
+               COALESCE(SUM((SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id)), 0) AS messages
+        FROM conversations c
+      `).get();
+      const byChar = db.prepare(`
+        SELECT ch.id, ch.name,
+               COUNT(c.id) AS conversations,
+               COALESCE(SUM(c.tokens_used), 0) AS tokens
+        FROM conversations c JOIN characters ch ON ch.id = c.character_id
+        GROUP BY ch.id ORDER BY tokens DESC LIMIT 20
+      `).all();
+      return sendJson(res, 200, { totals, by_char: byChar });
     }
 
     sendJson(res, 404, { error: 'rota não encontrada' });

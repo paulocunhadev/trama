@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Trama — roleplay local com memória</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="/icon-512.jpg">
 <style>
   :root {
     --bg: #0d1117;
@@ -344,6 +348,24 @@
     display: none; align-items: center; justify-content: center;
   }
   #jumpBtn.show { display: flex; }
+  /* Fotos de cena dentro das mensagens */
+  .msg img.scene {
+    display: block; max-width: 100%; border-radius: 10px; margin: 4px 0 8px;
+    border: 1px solid var(--border);
+  }
+  /* Painel de pontos de save (flutua acima da barra de input) */
+  #ckptPanel {
+    position: absolute; right: 14px; bottom: 78px; z-index: 20; width: min(340px, calc(100vw - 28px));
+    background: var(--bg2); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .45); padding: 12px; max-height: 45vh; overflow-y: auto;
+  }
+  #ckptPanel h4 { margin: 0 0 8px; font-size: 13px; }
+  #ckptPanel .ckptRow {
+    display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 8px;
+    border: 1px solid var(--border); margin-bottom: 6px; font-size: 12.5px;
+  }
+  #ckptPanel .ckptRow .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ckptPanel button { width: auto; padding: 4px 9px; font-size: 11.5px; flex: none; }
   #inputBar button {
     width: auto; padding: 0 20px; border-radius: 10px; font-size: 15px;
     background: var(--accent); color: #0d1117; font-weight: 700; border: none; cursor: pointer;
@@ -575,17 +597,21 @@
         <div class="sub" id="hdrTag"></div>
       </div>
       <div class="spacer"></div>
+      <span id="provBadge" title="" style="font-size:11px;color:var(--muted);white-space:nowrap"></span>
       <button class="btn" id="infoBtn" title="Ver a descrição do personagem">📜</button>
       <button class="btn" id="ttsBtn" title="Ler respostas em voz alta">🔇</button>
       <button class="btn" id="memBtn" title="O que a personagem lembra">🧠</button>
+      <button class="btn" id="ckptBtn" title="Pontos de save da história">💾</button>
       <button class="btn" id="exportBtn" title="Exportar conversa em .txt">⇩</button>
       <button class="btn" id="newConvBtn">＋ Nova conversa</button>
     </div>
     <div id="sceneBar" style="display:none" title="Clique para expandir/recolher a descrição da cena"></div>
     <div id="messages"></div>
     <button id="jumpBtn" title="Ir para o final da conversa">⬇</button>
+    <div id="ckptPanel" style="display:none"></div>
     <div id="inputBar">
       <textarea id="input" rows="1" placeholder="Escreva sua ação ou fala... (Enter envia, Shift+Enter quebra linha)"></textarea>
+      <button id="camBtn" title="Tirar uma foto da cena (imagem anime do momento)">📷</button>
       <button id="micBtn" title="Falar com o microfone">🎤</button>
       <button id="sendBtn" title="Enviar">➤</button>
       <button id="stopBtn" style="display:none" title="Parar a resposta">⏹</button>
@@ -1341,6 +1367,50 @@ function renderStories() {
 }
 $('storySearch').addEventListener('input', renderStories);
 
+// Busca profunda: além de filtrar as histórias carregadas, procura o texto
+// em TODAS as mensagens do banco e mostra os trechos encontrados.
+let deepSearchTimer = null;
+let deepSearchBox = null;
+$('storySearch').addEventListener('input', () => {
+  if (deepSearchBox) { deepSearchBox.remove(); deepSearchBox = null; }
+  clearTimeout(deepSearchTimer);
+  const q = (($('storySearch') && $('storySearch').value) || '').trim();
+  if (q.length < 3) return;
+  deepSearchTimer = setTimeout(async () => {
+    try {
+      const r = await fetch('/api/conversations/search?q=' + encodeURIComponent(q));
+      if (!checkAuth(r)) return;
+      const j = await r.json();
+      const results = j.results || [];
+      if (!results.length) return;
+      deepSearchBox = document.createElement('div');
+      deepSearchBox.style.cssText = 'margin:0 0 14px';
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:12px;color:var(--muted);margin-bottom:6px';
+      head.textContent = `🔎 ${results.length} trecho(s) nas mensagens — clique para abrir:`;
+      deepSearchBox.appendChild(head);
+      for (const hit of results.slice(0, 15)) {
+        const row = document.createElement('div');
+        row.className = 'storyRow';
+        row.style.padding = '8px 10px';
+        row.innerHTML = `<div class="srInfo">
+            <div class="srName">${esc(hit.conv_title || hit.character_name)} <span class="srChar">· ${esc(hit.character_name)} · ${hit.role === 'user' ? 'você' : 'personagem'}</span></div>
+            <div class="srLast">${esc(hit.snippet)}</div>
+          </div>`;
+        row.addEventListener('click', async () => {
+          // recarrega a lista e abre a conversa do trecho encontrado
+          await loadStories();
+          const full = lastConvs.find((c) => c.id === hit.conversation_id);
+          if (full) resumeConversation(full, characters.find((x) => x.id === full.character_id));
+          else toast('Conversa não encontrada.');
+        });
+        deepSearchBox.appendChild(row);
+      }
+      $('storiesList').before(deepSearchBox);
+    } catch { /* busca profunda é opcional */ }
+  }, 350);
+});
+
 async function resumeConversation(conv, ch) {
   if (!ch) { toast('Personagem não encontrado.'); return; }
   currentChar = ch;
@@ -1425,17 +1495,33 @@ async function openConversation(conv) {
 
 // Capa da personagem vira o plano de fundo da área de mensagens, com
 // overlay escuro para as bolhas continuarem legíveis. Sem capa: limpa.
+// O tom do overlay acompanha o humor da cena (últimas mensagens):
+// romântico -> rosado, tenso/triste -> azulado escuro, normal -> neutro.
+function sceneMood() {
+  const msgs = [...$('messages').querySelectorAll('.msg.assistant, .msg.user')]
+    .slice(-6).map((n) => (n.dataset.raw || n.textContent || '').toLowerCase());
+  const text = msgs.join(' ');
+  if (/beijo|abraç|caríci|amor|amante|declara|romance|suspiro|olhos.*brilha|tocou.*(rosto|mão|cabelo)/.test(text)) return 'romantico';
+  if (/sangue|ferido|morte|morre|luta|ataca|ameaça|invas|grita|chora|chorem|luto|corpo.*chão|fuga|perigo/.test(text)) return 'tenso';
+  return 'neutro';
+}
+
 function applyChatBg(char) {
   const box = $('messages');
   const cover = char && char.cover_image;
-  if (cover) {
-    box.classList.add('hasBg');
-    box.style.background =
-      `linear-gradient(rgba(13,17,23,.72), rgba(13,17,23,.82)), #0d1117 url("${cover}") center / cover no-repeat`;
-  } else {
+  if (!cover) {
     box.classList.remove('hasBg');
     box.style.background = '';
+    return;
   }
+  const mood = sceneMood();
+  const tint = mood === 'romantico'
+    ? 'linear-gradient(rgba(58,16,42,.62), rgba(28,8,26,.80))'
+    : mood === 'tenso'
+      ? 'linear-gradient(rgba(10,16,38,.78), rgba(6,9,24,.88))'
+      : 'linear-gradient(rgba(13,17,23,.72), rgba(13,17,23,.82))';
+  box.classList.add('hasBg');
+  box.style.background = `${tint}, #0d1117 url("${cover}") center / cover no-repeat`;
 }
 
 // Barra de "cena": cenário da personagem + resumo do que já aconteceu.
@@ -1507,9 +1593,13 @@ function addBubble(role, content, conv, msgId, createdAt) {
   div.appendChild(who);
   const body = document.createElement('div');
   body.dataset.raw = content;
-  body.innerHTML = esc(content)
+  let html = esc(content);
+  // Foto de cena: a primeira linha "[scene:/covers/arquivo]" vira a imagem.
+  html = html.replace(/^\[scene:(\/covers\/[A-Za-z0-9._\-]+)\]\n?/, (_m, u) => `<img class="scene" src="${u}" alt="foto da cena" loading="lazy"><br>`);
+  html = html
     .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
     .replace(/\n/g, '<br>');
+  body.innerHTML = html;
   div.appendChild(body);
   $('messages').appendChild(div);
   if (msgId) enableEdit(body, msgId);
@@ -1691,6 +1781,7 @@ async function consumeStream(res, typing, appendEl = null) {
           // Com o id da mensagem salva, liga o botão de revisão manual
           // na bolha da resposta (e na sua bolha, se o servidor a informou).
           if (obj.message_id && contentEl) enableEdit(contentEl, obj.message_id);
+          applyChatBg(currentChar); // o humor da cena mudou: atualiza o tom do fundo
           if (obj.user_message_id) {
             const users = $('messages').querySelectorAll('.msg.user');
             if (users.length) {
@@ -1735,6 +1826,7 @@ async function consumeStream(res, typing, appendEl = null) {
     const div = document.createElement('div');
     div.className = 'msg error';
     div.textContent = '⚠️ ' + msg;
+    notifyFailure(msg); // avisa também fora do app (se a permissão foi dada)
     if (network && contentEl) {
       // Parte da resposta já tinha chegado: o servidor salvou o parcial.
       div.appendChild(document.createElement('br'));
@@ -1782,6 +1874,7 @@ async function send(textOverride = null, reuseUserBubble = false) {
     $('messages').scrollTop = $('messages').scrollHeight;
   }
   lastSentText = text;
+  askNotifOnce(); // pede permissão de notificação na primeira mensagem
 
   setStreamingUI(true);
   const typing = startTyping(currentChar.name + ' está escrevendo');
@@ -1834,6 +1927,18 @@ function resendLast() {
   if (!lastSentText || streaming) return;
   $('messages').querySelectorAll('.msg.error').forEach((n) => n.remove());
   send(lastSentText, true);
+}
+
+// ---------- notificações (falha de envio com o app em segundo plano) ----------
+function askNotifOnce() {
+  if (!('Notification' in window) || Notification.permission !== 'default') return;
+  Notification.requestPermission().catch(() => {});
+}
+function notifyFailure(msg) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  try {
+    new Notification('Trama — mensagem não enviada', { body: msg, icon: '/icon-512.jpg' });
+  } catch { /* alguns navegadores exigem service worker; o aviso na tela já basta */ }
 }
 
 // "Regerar": apaga a última resposta no servidor e gera outra em streaming.
@@ -2239,6 +2344,140 @@ input.addEventListener('input', () => {
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 160) + 'px';
 });
+
+// ---------- foto de cena (📷) ----------
+// Gera uma imagem anime do momento atual da história e envia como mensagem.
+$('camBtn').addEventListener('click', async () => {
+  if (streaming || !currentConv) return;
+  const beat = prompt('Que momento da cena vale uma foto? (deixe em branco para o momento mais dramático)') || '';
+  const btn = $('camBtn');
+  btn.disabled = true;
+  btn.textContent = '⏳';
+  const hint = startTyping('📷 desenvolvendo a foto da cena');
+  try {
+    const r = await fetch(`/api/conversations/${currentConv.id}/scene-photo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caption: beat }),
+    });
+    if (!checkAuth(r)) return;
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    addBubble('assistant', j.content, currentConv, j.message_id);
+    $('messages').scrollTop = $('messages').scrollHeight;
+    toast('📷 Foto da cena revelada!');
+  } catch (err) {
+    toast('Falha na foto: ' + (err.message || 'erro'));
+  } finally {
+    stopTyping(hint);
+    btn.disabled = false;
+    btn.textContent = '📷';
+  }
+});
+
+// ---------- pontos de save (💾) ----------
+function closeCkptPanel() {
+  const panel = $('ckptPanel');
+  panel.style.display = 'none';
+  panel.innerHTML = '';
+}
+
+async function toggleCkptPanel() {
+  const panel = $('ckptPanel');
+  if (panel.style.display !== 'none') { closeCkptPanel(); return; }
+  if (!currentConv) return;
+  panel.style.display = '';
+  panel.innerHTML = '<h4>💾 Pontos de save</h4><div class="ckLoading" style="color:var(--muted);font-size:12px">carregando…</div>';
+  try {
+    const r = await fetch(`/api/conversations/${currentConv.id}/checkpoints`);
+    if (!checkAuth(r)) return;
+    const j = await r.json();
+    const list = j.checkpoints || [];
+    panel.innerHTML = '<h4>💾 Pontos de save</h4>';
+    const addRow = document.createElement('button');
+    addRow.className = 'btn';
+    addRow.textContent = '＋ Marcar momento atual';
+    addRow.style.marginBottom = '8px';
+    addRow.addEventListener('click', async () => {
+      const label = prompt('Nome para o ponto? (opcional)') || '';
+      const cr = await fetch(`/api/conversations/${currentConv.id}/checkpoints`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label }),
+      });
+      if (!checkAuth(cr)) return;
+      if (cr.ok) { toast('Ponto salvo!'); toggleCkptPanel(); toggleCkptPanel(); }
+    });
+    panel.appendChild(addRow);
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'color:var(--muted);font-size:12px';
+      empty.textContent = 'Nenhum ponto ainda. Marque um momento para poder voltar a ele depois.';
+      panel.appendChild(empty);
+      return;
+    }
+    for (const cp of list) {
+      const row = document.createElement('div');
+      row.className = 'ckptRow';
+      const label = document.createElement('div');
+      label.className = 'grow';
+      label.textContent = `${cp.label || 'sem nome'} · ${cp.anchor_role === 'user' ? 'você' : (currentChar ? currentChar.name : '…')} · ${fmtTime(cp.created_at)}`;
+      label.title = cp.anchor_preview || '';
+      const back = document.createElement('button');
+      back.className = 'btn';
+      back.textContent = '↩ Voltar aqui';
+      back.title = 'Apaga o que veio depois deste ponto (mantém o ponto)';
+      back.addEventListener('click', async () => {
+        if (!confirm('Voltar a este ponto apaga as mensagens posteriores. Continuar?')) return;
+        const rr = await fetch(`/api/conversations/${currentConv.id}/checkpoints/${cp.id}/restore`, { method: 'POST' });
+        if (!checkAuth(rr)) return;
+        if (rr.ok) {
+          toast('História voltou ao ponto!');
+          closeCkptPanel();
+          await openConversation(currentConv);
+        } else {
+          const jj = await rr.json().catch(() => ({}));
+          toast(jj.error || 'Falha ao restaurar');
+        }
+      });
+      const del = document.createElement('button');
+      del.className = 'btn';
+      del.textContent = '🗑';
+      del.title = 'Apagar este ponto';
+      del.addEventListener('click', async () => {
+        await fetch(`/api/conversations/${currentConv.id}/checkpoints/${cp.id}`, { method: 'DELETE' });
+        toggleCkptPanel(); toggleCkptPanel();
+      });
+      row.appendChild(label);
+      row.appendChild(back);
+      row.appendChild(del);
+      panel.appendChild(row);
+    }
+  } catch {
+    panel.innerHTML = '<h4>💾 Pontos de save</h4><div style="color:var(--danger);font-size:12px">falha ao carregar</div>';
+  }
+}
+$('ckptBtn').addEventListener('click', toggleCkptPanel);
+
+// ---------- badge do provedor de chat ----------
+(async function loadProvBadge() {
+  try {
+    const r = await fetch('/api/chat/status');
+    if (!r.ok) return;
+    const j = await r.json();
+    const badge = $('provBadge');
+    if (!badge || !j.providers || !j.providers.length) return;
+    badge.textContent = '⛓ ' + j.providers.length + (j.providers.length > 1 ? ' provedores' : ' provedor');
+    badge.title = 'Cadeia de chat: ' + j.providers.join(' → ') + (j.fallback_on ? '\nSe um falhar, o próximo responde automaticamente com todo o contexto.' : '');
+  } catch { /* silencioso: é só decoração */ }
+})();
+
+// ---------- PWA: registra o service worker ----------
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
 
 // ---------- boot ----------
 (async function boot() {
