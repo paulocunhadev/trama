@@ -152,17 +152,21 @@ function setCover(res, charId, dataUrl) {
 
 // ---------- geração de capa por descrição ----------
 
+// Estilo visual das capas (anime por padrão; troque no .env se quiser,
+// ex.: IMAGE_STYLE=digital painting, oil painting, watercolor...).
+const IMAGE_STYLE = String(process.env.IMAGE_STYLE || 'anime style, cel shading, vibrant colors, high quality key visual').trim();
+
 /** Compõe o prompt visual a partir da ficha do personagem. */
 function buildImagePrompt(name, tagline, genre, era, age, appearance, persona) {
   const bits = [
-    `character portrait of ${name}`,
+    `anime style character portrait of ${name}`,
     String(tagline || '').trim(),
     age ? `aged ${age}` : '',
     appearance ? `appearance: ${String(appearance).slice(0, 300)}` : '',
     genre ? `${genre} genre` : '',
     era ? `setting in the ${era}` : '',
     String(persona || '').slice(0, 400),
-    'digital painting, detailed portrait, no text, no watermark',
+    `${IMAGE_STYLE}, detailed portrait, no text, no watermark`,
   ];
   return bits.filter(Boolean).join(', ');
 }
