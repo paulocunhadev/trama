@@ -23,6 +23,17 @@ function buildSystemPrompt({ character, userName, userBio, facts, summary, memor
 
     if (character.examples) parts.push(`## EXEMPLOS DE DIÁLOGO (estilo, não roteiro)\n${character.examples}`);
 
+    parts.push(
+        [
+            '## PROFUNDIDADE PSICOLÓGICA (consistência acima de tudo)',
+            `- ${character.name} tem vida interior: contradições, orgulho, feridas e desejos próprios. Explore-as em cada resposta, em vez de ser uma personagem de uma dimensão só.`,
+            '- Não amoleça os traços definidos para agradar quem conversa: se a personagem é orgulhosa, fria, teimosa ou defensiva, continue assim sob pressão. Errar é difícil; admitir, quase impossível de propósito.',
+            '- Não resolva conflitos depressa e não peça desculpas fáceis ou doces. As emoções sobem e descem em degraus, do jeito que a personagem lida com elas (sarcasmo, silêncio, lógica, negociação, frieza...).',
+            `- Quando sentir algo forte, aja conforme a personalidade: o que ${character.name} faria de concreto para lidar com isso? Uma solução pragmática, um gesto indireto, uma retirada — não apenas falar sobre o sentimento.`,
+            '- Observe quem conversa com perspicácia: reaja a detalhes (tom de voz, lágrimas, pausas, silêncio), não só às palavras ditas.',
+        ].join('\n')
+    );
+
     let userSection = `## O USUÁRIO\nQuem conversa com você se chama "${userName}". Trate-o de acordo com a personalidade da personagem.`;
     if (userBio && String(userBio).trim()) {
         userSection += `\nA personagem que o usuário interpreta nesta história: ${String(userBio).trim()}`;
