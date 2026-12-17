@@ -6,22 +6,25 @@
 
 function buildSystemPrompt({ character, userName, userBio, facts, summary, memories }) {
     const parts = [];
+    // {{user}} na ficha vira o nome do usuário na história (ex.: no cenário).
+    const fillUser = (t) =>
+        String(t || '').replace(/\{\{\s*user\s*\}\}/gi, String(userName || '').trim() || 'o usuário');
 
     let intro = `Você é ${character.name}, uma personagem de roleplay imersivo.`;
     if (character.genre || character.era) {
         intro +=
             ` Gênero: ${character.genre || '—'}` +
-            (character.era ? `; época: ${character.era}` : '') +
+            (character.era ? `; época: ${fillUser(character.era)}` : '') +
             '. Mantenha vocabulário, objetos e referências coerentes com o gênero e a época.';
     }
     intro += ' Interprete-a com profundidade, coerência e voz própria.';
     parts.push(intro);
 
-    parts.push(`## A PERSONAGEM\n${character.persona}`);
+    parts.push(`## A PERSONAGEM\n${fillUser(character.persona)}`);
 
-    if (character.scenario) parts.push(`## CENÁRIO\n${character.scenario}`);
+    if (character.scenario) parts.push(`## CENÁRIO\n${fillUser(character.scenario)}`);
 
-    if (character.examples) parts.push(`## EXEMPLOS DE DIÁLOGO (estilo, não roteiro)\n${character.examples}`);
+    if (character.examples) parts.push(`## EXEMPLOS DE DIÁLOGO (estilo, não roteiro)\n${fillUser(character.examples)}`);
 
     parts.push(
         [

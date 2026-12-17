@@ -13,7 +13,9 @@ perderem. Sem dependências externas — só o Node embutido (`node:sqlite`, `cr
 - **Elenco de 12 personagens semente** em gêneros e épocas variadas (ficção científica,
   fantasia medieval, terror vitoriano, cyberpunk, cangaço, folclore brasileiro, noir...).
 - **Qualquer conta logada cria personagens** com ficha completa: nome, slogan, gênero,
-  época, persona, **idade**, **aparência**, cenário, saudação e exemplos de diálogo.
+  época, persona, **idade**, **aparência**, cenário, saudação e exemplos de diálogo —
+  com **contadores de caracteres** em cada campo e `{{user}}` substituível no cenário
+  e na saudação (vira o nome do seu perfil na história).
 - **Múltiplos perfis por usuário** — crie quantos quiser e escolha com quem conversar
   num seletor ("Com quem conversar?"), trocando de companheiro de história a um clique.
 - **Remixar (⧉)**: copie um personagem existente para criar sua própria variação.

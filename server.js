@@ -156,6 +156,13 @@ function setCover(res, charId, dataUrl) {
 // ex.: IMAGE_STYLE=digital painting, oil painting, watercolor...).
 const IMAGE_STYLE = String(process.env.IMAGE_STYLE || 'anime style, cel shading, vibrant colors, high quality key visual').trim();
 
+// {{user}} na ficha (cenário, saudação...) é substituído pelo nome do
+// usuário na história — ex.: "quando conheceu {{user}}, ..." vira o nome real.
+const USER_TOKEN = /\{\{\s*user\s*\}\}/gi;
+function fillUser(text, name) {
+  return String(text || '').replace(USER_TOKEN, String(name || 'Você').trim() || 'Você');
+}
+
 /** Compõe o prompt visual a partir da ficha do personagem. */
 function buildImagePrompt(name, tagline, genre, era, age, appearance, persona) {
   const bits = [
@@ -669,7 +676,8 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/characters' && req.method === 'POST') {
       // Qualquer conta logada pode criar personagem; a ficha fica com o criador.
-      const body = await readBody(req);
+      // Ficha grande (persona 6k etc.) cabe folgado em 256 KB.
+      const body = await readBody(req, 256 * 1024);
       const name = String(body.name || '').trim();
       const persona = String(body.persona || '').trim();
       if (!name || !persona) return sendJson(res, 400, { error: 'Campos obrigatórios: name, persona.' });
@@ -679,13 +687,13 @@ const server = http.createServer(async (req, res) => {
         name.slice(0, 120),
         String(body.tagline || '').slice(0, 300),
         String(body.genre || '').slice(0, 60),
-        String(body.era || '').slice(0, 80),
-        persona,
+        String(body.era || '').slice(0, 200),
+        persona.slice(0, 6000),
         String(body.scenario || '').slice(0, 2000),
         String(body.greeting || '').slice(0, 2000),
         String(body.examples || '').slice(0, 4000),
         String(body.age || '').slice(0, 60),
-        String(body.appearance || '').slice(0, 1000),
+        String(body.appearance || '').slice(0, 2000),
         user.id
       );
       return sendJson(res, 201, qCharacter.get(Number(info.lastInsertRowid)));
@@ -753,7 +761,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'PUT') {
-        const body = await readBody(req);
+        const body = await readBody(req, 256 * 1024);
         const name = body.name !== undefined ? String(body.name).trim() : current.name;
         const persona = body.persona !== undefined ? String(body.persona).trim() : current.persona;
         if (!name || !persona) return sendJson(res, 400, { error: 'name e persona não podem ficar vazios.' });
@@ -766,13 +774,13 @@ const server = http.createServer(async (req, res) => {
           name.slice(0, 120),
           pick('tagline', 300),
           pick('genre', 60),
-          pick('era', 80),
-          persona,
+          pick('era', 200),
+          persona.slice(0, 6000),
           pick('scenario', 2000),
           pick('greeting', 2000),
           pick('examples', 4000),
           pick('age', 60),
-          pick('appearance', 1000),
+          pick('appearance', 2000),
           charId
         );
         return sendJson(res, 200, qCharacter.get(charId));
@@ -804,13 +812,14 @@ const server = http.createServer(async (req, res) => {
       const character = qCharacter.get(characterId);
       if (!character) return sendJson(res, 400, { error: 'characterId inválido.' });
 
+      const convUserName = String(user.display_name || '').trim() || user.username;
       const info = db.prepare('INSERT INTO conversations (character_id, user_name, user_id) VALUES (?, ?, ?)')
-        .run(characterId, String(user.display_name || '').trim() || user.username, user.id);
+        .run(characterId, convUserName, user.id);
       const convId = Number(info.lastInsertRowid);
 
-      // Saudação inicial da personagem
+      // Saudação inicial da personagem (com {{user}} já trocado pelo nome)
       if (character.greeting) {
-        db.prepare("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'assistant', ?)").run(convId, character.greeting);
+        db.prepare("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'assistant', ?)").run(convId, fillUser(character.greeting, convUserName));
       }
       return sendJson(res, 201, qConv.get(convId));
     }
@@ -1156,7 +1165,7 @@ const server = http.createServer(async (req, res) => {
         .join('\n');
       const prompt = [
         `anime style scene illustration of ${character.name}, ${character.tagline || ''}`.replace(/,\s*$/, ''),
-        character.scenario ? `setting: ${character.scenario.slice(0, 300)}` : '',
+        character.scenario ? `setting: ${fillUser(character.scenario, conv.user_name).slice(0, 300)}` : '',
         character.appearance ? `appearance: ${character.appearance.slice(0, 200)}` : '',
         beat ? `captured moment: ${beat}` : `the most dramatic recent moment of this scene:\n${sceneBits}`.slice(0, 700),
         `${IMAGE_STYLE}, wide scene composition, cinematic lighting, no text, no watermark`,

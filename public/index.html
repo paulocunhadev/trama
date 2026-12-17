@@ -348,6 +348,13 @@
     display: none; align-items: center; justify-content: center;
   }
   #jumpBtn.show { display: flex; }
+  /* Contador de caracteres dos campos da ficha */
+  .cc {
+    display: block; text-align: right; font-size: 11px; color: var(--muted);
+    margin: 2px 0 8px; font-variant-numeric: tabular-nums;
+  }
+  .cc.near { color: #d29922; }
+  .cc.full { color: var(--danger); }
   /* Fotos de cena dentro das mensagens */
   .msg img.scene {
     display: block; max-width: 100%; border-radius: 10px; margin: 4px 0 8px;
@@ -642,21 +649,21 @@
       <input id="ncGenre" list="genreList" maxlength="60" placeholder="Ex.: Fantasia, Terror, Romance...">
       <datalist id="genreList"></datalist>
       <label>Época</label>
-      <input id="ncEra" maxlength="80" placeholder="Ex.: Idade Média, anos 1950, futuro...">
+      <input id="ncEra" maxlength="200" placeholder="Ex.: Idade Média, anos 1950, futuro...">
       <label>Idade</label>
       <input id="ncAge" maxlength="60" placeholder="Ex.: 27 anos, imortal (parece 30), infância...">
       <label>Aparência</label>
-      <textarea id="ncAppearance" rows="2" maxlength="1000" placeholder="Ex.: cabelo branco trançado, cicatriz na sobrancelha, olhos verdes..."></textarea>
+      <textarea id="ncAppearance" rows="2" maxlength="2000" placeholder="Ex.: cabelo branco trançado, cicatriz na sobrancelha, olhos verdes..."></textarea>
       <label>Slogan (uma linha)</label>
       <input id="ncTagline" maxlength="300" placeholder="Ex.: O último guerreiro de um mundo que esqueceu a magia">
       <label>Persona * (personalidade, história, jeito de falar)</label>
-      <textarea id="ncPersona" rows="5" required placeholder="Você é..."></textarea>
+      <textarea id="ncPersona" rows="5" required maxlength="6000" placeholder="Você é..."></textarea>
       <label>Cenário (onde e quando a história acontece)</label>
-      <textarea id="ncScenario" rows="3" placeholder="Ex.: Uma estação espacial abandonada onde..."></textarea>
+      <textarea id="ncScenario" rows="3" maxlength="2000" placeholder="Ex.: Uma estação espacial abandonada onde... Use {{user}} para se referir ao usuário (ex.: quando conheceu {{user}}, ...)"></textarea>
       <label>Saudação (primeira mensagem do personagem)</label>
-      <textarea id="ncGreeting" rows="3" placeholder="*ações entre asteriscos* e fala..."></textarea>
+      <textarea id="ncGreeting" rows="3" maxlength="2000" placeholder="*ações entre asteriscos* e fala..."></textarea>
       <label>Exemplos de diálogo (opcional, estilo)</label>
-      <textarea id="ncExamples" rows="3" placeholder="USUÁRIO: oi&#10;PERSONAGEM: ..."></textarea>
+      <textarea id="ncExamples" rows="3" maxlength="4000" placeholder="USUÁRIO: oi&#10;PERSONAGEM: ..."></textarea>
       <div class="formBtns">
         <button type="submit" class="btn primary" id="charSubmit">Criar</button>
         <button type="button" class="btn" id="cancelNewChar">Cancelar</button>
@@ -1319,7 +1326,7 @@ function renderStories() {
     row.innerHTML = `<div class="srCover">${ch ? coverHtml(ch, '20px') : ''}</div>
       <div class="srInfo">
         <div class="srName">${esc(conv.title || conv.character_name)}${conv.title ? ` <span class="srChar">· ${esc(conv.character_name)}</span>` : ''}</div>
-        ${conv.character_scenario ? `<div class="srScene">🎬 ${esc(conv.character_scenario)}</div>` : ''}
+        ${conv.character_scenario ? `<div class="srScene">🎬 ${esc(fillUserName(conv.character_scenario, conv.user_name))}</div>` : ''}
         <div class="srLast">${esc(conv.last_message || '(sem mensagens ainda)')}</div>
       </div>
       <div class="srDate">${fmtDate(conv.updated_at)}${conv.tokens_used ? `<div class="srTok">🧠 ${conv.tokens_used} tok</div>` : ''}</div>`;
@@ -1525,12 +1532,22 @@ function applyChatBg(char) {
 }
 
 // Barra de "cena": cenário da personagem + resumo do que já aconteceu.
+// {{user}} na ficha (cenário, saudação) vira o nome do usuário na história.
+function fillUserName(text, nameOverride) {
+  const name =
+    nameOverride ||
+    (currentConv && currentConv.user_name) ||
+    (me && (me.display_name || me.username)) ||
+    'Você';
+  return String(text || '').replace(/\{\{\s*user\s*\}\}/gi, name);
+}
+
 function renderSceneBar(j) {
   const bar = $('sceneBar');
   const char = j.character || currentChar || {};
   const convRow = j.conversation || currentConv || {};
   const parts = [];
-  if (char.scenario && char.scenario.trim()) parts.push('🎬 ' + char.scenario.trim());
+  if (char.scenario && char.scenario.trim()) parts.push('🎬 ' + fillUserName(char.scenario).trim());
   if (convRow.summary && convRow.summary.trim()) parts.push('Até aqui: ' + convRow.summary.trim());
   if (!parts.length) { bar.style.display = 'none'; bar.classList.remove('expanded'); return; }
   bar.style.display = '';
@@ -1543,7 +1560,7 @@ function renderMessages(messages, conv) {
   box.innerHTML = '';
   if (!messages.length) {
     if (currentChar && currentChar.greeting) {
-      addBubble('assistant', currentChar.greeting, conv);
+      addBubble('assistant', fillUserName(currentChar.greeting), conv);
     }
     return;
   }
@@ -2111,6 +2128,31 @@ async function refromFrom(msgId) {
 }
 
 // ---------- modal de personagem (criar / editar / remixar) ----------
+
+// Contadores de caracteres sob cada campo da ficha (uma vez; seguem o maxlength)
+function initCharCounters() {
+  const CAMPOS_FICHA = ['ncName', 'ncGenre', 'ncEra', 'ncAge', 'ncAppearance', 'ncTagline', 'ncPersona', 'ncScenario', 'ncGreeting', 'ncExamples'];
+  for (const id of CAMPOS_FICHA) {
+    const el = $(id);
+    let span = document.getElementById(id + '-cc');
+    if (!span) {
+      span = document.createElement('span');
+      span.className = 'cc';
+      span.id = id + '-cc';
+      el.insertAdjacentElement('afterend', span);
+      el.addEventListener('input', () => el._updateCc());
+    }
+    el._updateCc = () => {
+      const max = el.maxLength > 0 ? el.maxLength : null;
+      const n = el.value.length;
+      span.textContent = max ? `${n} / ${max}` : `${n}`;
+      span.classList.toggle('near', !!max && n >= max * 0.9 && n < max);
+      span.classList.toggle('full', !!max && n >= max);
+    };
+    el._updateCc();
+  }
+}
+
 function openCharModal(mode, c) {
   editingCharId = mode === 'edit' ? c.id : null;
   pendingCoverFile = null;
@@ -2125,6 +2167,7 @@ function openCharModal(mode, c) {
     'Novo personagem';
   $('charSubmit').textContent = mode === 'edit' ? 'Salvar alterações' : 'Criar';
   updateCoverPreview(mode === 'edit' ? base : null, base);
+  initCharCounters();
   $('charModal').classList.add('open');
   $('ncName').focus();
 }
