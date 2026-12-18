@@ -139,25 +139,59 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
 
   await embedPromise; // garante que o embedding do turno anterior ficou gravado
 
-  // 6) Monta as mensagens para a API
+  // 6) Monta as mensagens para a API, com orçamento DURO no build: enquanto o
+  //    contexto estourar MAX_CONTEXT_TOKENS, corta-se peso na ordem do menos
+  //    doloroso para o mais (memórias RAG → fatos antigos → janela verbatim →
+  //    exemplos da ficha → resumo encurtado). Sem isso, um prompt gigante
+  //    travava TODOS os provedores com 413 e a compactação (que só roda após
+  //    resposta com sucesso) nunca conseguia agir.
+  let factsUse = facts;
+  let memoriesUse = memories.map((m) => m.text);
+  let recentUse = recent;
+  let charUse = character;
+  let summaryUse = conv.summary;
+  const estTotal = () =>
+    estimateTokens(
+      buildSystemPrompt({ character: charUse, userName, userBio, facts: factsUse, summary: summaryUse, memories: memoriesUse })
+    ) + recentUse.reduce((acc, m) => acc + estimateTokens(m.content), 0);
+
+  let tokensUsed = estTotal();
+  if (tokensUsed > MAX_CONTEXT_TOKENS) {
+    memoriesUse = [];
+    tokensUsed = estTotal();
+  }
+  while (tokensUsed > MAX_CONTEXT_TOKENS && factsUse.length > 5) {
+    factsUse = factsUse.slice(0, Math.ceil(factsUse.length / 2));
+    tokensUsed = estTotal();
+  }
+  while (tokensUsed > MAX_CONTEXT_TOKENS && recentUse.length > 4) {
+    recentUse = recentUse.slice(1);
+    tokensUsed = estTotal();
+  }
+  while (tokensUsed > MAX_CONTEXT_TOKENS && charUse.examples) {
+    charUse = { ...charUse, examples: '' };
+    tokensUsed = estTotal();
+  }
+  while (tokensUsed > MAX_CONTEXT_TOKENS && summaryUse && summaryUse.length > 1200) {
+    summaryUse = summaryUse.slice(0, 1200);
+    tokensUsed = estTotal();
+  }
+
   const systemPrompt = buildSystemPrompt({
-    character,
+    character: charUse,
     userName,
     userBio,
-    facts,
-    summary: conv.summary,
-    memories: memories.map((m) => m.text),
+    facts: factsUse,
+    summary: summaryUse,
+    memories: memoriesUse,
   });
 
   const apiMessages = [{ role: 'system', content: systemPrompt }];
-  for (const m of recent) {
+  for (const m of recentUse) {
     apiMessages.push({ role: m.role, content: m.content });
   }
 
-  // 7) Orçamento: estima o custo do contexto atual
-  const tokensUsed =
-    estimateTokens(systemPrompt) +
-    recent.reduce((acc, m) => acc + estimateTokens(m.content), 0);
+  // 7) Registra o custo estimado (dispara compactação no pós-resposta).
   db.prepare('UPDATE conversations SET tokens_used = ? WHERE id = ?').run(tokensUsed, conversationId);
 
   return { apiMessages, recentIds, tokensUsed, conv, userMsgId };
