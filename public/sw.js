@@ -5,11 +5,17 @@
  * de reserva para funcionar quando o servidor está fora do ar por instantes.
  * Imagens de capa e ícones: cache primeiro (raramente mudam, economiza dados).
  */
-const CACHE = 'trama-v1';
+const CACHE = 'trama-v2';
 const STATICOS = ['/manifest.webmanifest', '/icon-512.jpg'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(STATICOS)).then(() => self.skipWaiting()));
+  // allSettled: se um estático estiver faltando no servidor (404), o
+  // pre-cache NÃO pode matar a instalação do service worker.
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => Promise.allSettled(STATICOS.map((u) => c.add(u))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -31,8 +37,10 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match(req))
@@ -45,8 +53,10 @@ self.addEventListener('fetch', (e) => {
     caches.match(req).then((hit) => {
       if (hit) return hit;
       return fetch(req).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+        }
         return res;
       });
     })
