@@ -50,7 +50,7 @@ const DEFAULT_MAX_TOKENS = Number(process.env.CHAT_MAX_TOKENS || 4096);
 // Tempo máximo SEM nenhum token do provedor de fallback antes de tentar o
 // próximo (25s por padrão) — nada de esperar 3 minutos por quem está fora.
 const FALLBACK_ENABLED = !['0', 'false', 'off'].includes(String(process.env.CHAT_FALLBACK || 'on').toLowerCase());
-const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 25000);
+const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 15000);
 
 function hasKey() {
   return API_KEY.startsWith('nvapi-') && API_KEY.length > 20;
@@ -128,8 +128,8 @@ function chatProviders() {
  * Regras de resiliência:
  *  - provedor primário sem fallback: tenta até 3x em 429/5xx (comportamento antigo);
  *  - com fallback disponível: falha rápido (o próximo provedor resolve mais rápido);
- *  - provedores de fallback: se não chegar NENHUM token em FIRST_TOKEN_TIMEOUT_MS,
- *    desiste e deixa o chamador tentar o próximo.
+ *  - todo provedor (inclusive o primário): se não chegar NENHUM token em
+ *    FIRST_TOKEN_TIMEOUT_MS, desiste e deixa o chamador tentar o próximo.
  */
 async function providerRequest(prov, pathname, body, opts = {}) {
   const { stream = false, onDelta, signal } = opts;
@@ -202,9 +202,9 @@ async function providerRequest(prov, pathname, body, opts = {}) {
 
   // ---- Stream SSE ----
   try {
-    // Provedores de fallback: sem NENHUM token em FIRST_TOKEN_TIMEOUT_MS,
-    // aborta para o chamador tentar o próximo provedor.
-    if (!prov.primary && FIRST_TOKEN_TIMEOUT_MS > 0) {
+    // Todo provedor (inclusive o primário): sem NENHUM token em
+    // FIRST_TOKEN_TIMEOUT_MS, aborta para o chamador tentar o próximo.
+    if (FIRST_TOKEN_TIMEOUT_MS > 0) {
       firstTokenTimer = setTimeout(() => {
         ctrl.abort();
       }, FIRST_TOKEN_TIMEOUT_MS);
@@ -245,7 +245,7 @@ async function providerRequest(prov, pathname, body, opts = {}) {
     return { content: full, usage, finish };
   } catch (err) {
     // Abort do tempo de primeiro token -> erro distinguível (não era o usuário)
-    if (err.name === 'AbortError' && !prov.primary && FIRST_TOKEN_TIMEOUT_MS > 0 && (!signal || !signal.aborted)) {
+    if (err.name === 'AbortError' && FIRST_TOKEN_TIMEOUT_MS > 0 && (!signal || !signal.aborted)) {
       throw makeError(`${prov.name} não entregou nenhum token em ${Math.round(FIRST_TOKEN_TIMEOUT_MS / 1000)}s.`, 504, prov.name);
     }
     throw makeError(`Erro no stream do provedor ${prov.name}: ${err.message}`, 502, prov.name);
