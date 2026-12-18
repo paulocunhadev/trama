@@ -155,6 +155,12 @@ async function providerRequest(prov, pathname, body, opts = {}) {
     if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499, prov.name);
     ctrl = new AbortController();
     timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    // No stream, o relógio de primeiro token vale desde o INÍCIO da conexão:
+    // se o provedor travar antes de mandar cabeçalhos, o cascata já avança.
+    if (firstTokenTimer) { clearTimeout(firstTokenTimer); firstTokenTimer = null; }
+    if (stream && FIRST_TOKEN_TIMEOUT_MS > 0) {
+      firstTokenTimer = setTimeout(() => ctrl.abort(), FIRST_TOKEN_TIMEOUT_MS);
+    }
     if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
 
     try {
@@ -166,6 +172,7 @@ async function providerRequest(prov, pathname, body, opts = {}) {
       });
     } catch (err) {
       clearTimeout(timer);
+      if (firstTokenTimer) { clearTimeout(firstTokenTimer); firstTokenTimer = null; }
       if (err.name === 'AbortError') throw makeError(`Tempo esgotado ou conexão cancelada com ${prov.name}.`, 504, prov.name);
       throw makeError(`Falha de conexão com ${prov.name}: ${err.message}`, 502, prov.name);
     }
@@ -202,13 +209,8 @@ async function providerRequest(prov, pathname, body, opts = {}) {
 
   // ---- Stream SSE ----
   try {
-    // Todo provedor (inclusive o primário): sem NENHUM token em
-    // FIRST_TOKEN_TIMEOUT_MS, aborta para o chamador tentar o próximo.
-    if (FIRST_TOKEN_TIMEOUT_MS > 0) {
-      firstTokenTimer = setTimeout(() => {
-        ctrl.abort();
-      }, FIRST_TOKEN_TIMEOUT_MS);
-    }
+    // O relógio de primeiro token já corre desde o início da conexão (armado
+    // no loop acima); aqui só seguimos lendo até o primeiro delta ou abort.
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
@@ -381,4 +383,5 @@ module.exports = {
   CHAT_MODEL,
   EMBED_MODEL,
   BASE_URL,
+  FIRST_TOKEN_TIMEOUT_MS,
 };

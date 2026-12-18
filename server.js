@@ -550,6 +550,7 @@ const server = http.createServer(async (req, res) => {
         embed_model: nim.EMBED_MODEL,
         base_url: nim.BASE_URL,
         register_code_required: Boolean(REGISTER_CODE),
+        first_token_timeout_s: nim.FIRST_TOKEN_TIMEOUT_MS ? Math.round(nim.FIRST_TOKEN_TIMEOUT_MS / 1000) : null,
       });
     }
 
