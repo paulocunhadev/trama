@@ -88,28 +88,57 @@ function searchMemories(conversationId, queryVec, excludeMessageIds, k) {
  *  - recupera fatos, resumo e memórias relevantes
  *  - devolve o array de mensagens pronto para a API
  */
-async function buildTurnMessages(conversationId, character, userName, userText, signal, userBio, regen = false) {
+async function buildTurnMessages(conversationId, character, userName, userText, signal, userBio, regen = false, retry = false) {
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
   if (!conv) throw Object.assign(new Error('Conversa não encontrada.'), { status: 404 });
 
   // 1) Salva a mensagem do usuário (exceto em "regerar": a última já está no banco)
   let embedPromise = Promise.resolve();
   let userMsgId = null;
+  let droppedPartials = 0;
   if (!regen) {
-    // Reenvio (após queda de conexão): se a última mensagem da conversa é
-    // exatamente esta (do usuário, mesmo texto), reaproveita a existente em
-    // vez de duplicar no histórico.
-    const lastMsg = db.prepare(
-      'SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1'
-    ).get(conversationId);
-    if (lastMsg && lastMsg.role === 'user' && lastMsg.content === userText) {
-      userMsgId = lastMsg.id;
+    if (retry) {
+      // Reenvio explícito após queda de conexão: REFÁZ o último turno. Se a
+      // última mensagem do usuário tem este mesmo texto, reaproveita a linha
+      // e apaga qualquer resposta parcial gerada depois dela — sem isso, o
+      // reenvio inseria o usuário de novo e o histórico duplicava/mudava.
+      const lastUser = db.prepare(
+        "SELECT id, content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 1"
+      ).get(conversationId);
+      if (lastUser && lastUser.content === userText) {
+        userMsgId = lastUser.id;
+        const partials = db.prepare(
+          "SELECT id FROM messages WHERE conversation_id = ? AND role = 'assistant' AND id > ?"
+        ).all(conversationId, lastUser.id);
+        droppedPartials = partials.length;
+        for (const r of partials) {
+          db.prepare('DELETE FROM embeddings WHERE message_id = ?').run(r.id);
+          db.prepare('DELETE FROM messages WHERE id = ?').run(r.id);
+        }
+        if (partials.length) {
+          console.log(`[memory] reenvio (conv ${conversationId}): ${partials.length} resposta(s) parcial(is) descartada(s) para refazer o turno.`);
+        }
+      } else {
+        const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
+          .run(conversationId, 'user', userText);
+        userMsgId = Number(info.lastInsertRowid);
+        embedPromise = embedAndStore(conversationId, userMsgId, userText);
+      }
     } else {
-      const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
-        .run(conversationId, 'user', userText);
-      userMsgId = Number(info.lastInsertRowid);
-      // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
-      embedPromise = embedAndStore(conversationId, userMsgId, userText);
+      // Sem marca de reenvio (clientes antigos): reaproveita apenas quando a
+      // última mensagem da conversa é exatamente esta do usuário.
+      const lastMsg = db.prepare(
+        'SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1'
+      ).get(conversationId);
+      if (lastMsg && lastMsg.role === 'user' && lastMsg.content === userText) {
+        userMsgId = lastMsg.id;
+      } else {
+        const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
+          .run(conversationId, 'user', userText);
+        userMsgId = Number(info.lastInsertRowid);
+        // 2) Embedda a mensagem do usuário (best-effort, em paralelo com o resto)
+        embedPromise = embedAndStore(conversationId, userMsgId, userText);
+      }
     }
     db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
   }
@@ -194,7 +223,7 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
   // 7) Registra o custo estimado (dispara compactação no pós-resposta).
   db.prepare('UPDATE conversations SET tokens_used = ? WHERE id = ?').run(tokensUsed, conversationId);
 
-  return { apiMessages, recentIds, tokensUsed, conv, userMsgId };
+  return { apiMessages, recentIds, tokensUsed, conv, userMsgId, droppedPartials };
 }
 
 /** Salva a resposta do personagem no banco (síncrono e rápido). Retorna o id da mensagem. */

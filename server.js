@@ -358,9 +358,12 @@ async function handleChatStream(req, res, convId, user) {
 
   try {
     // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
-    const { apiMessages, tokensUsed, userMsgId } = await memory.buildTurnMessages(
-      convId, character, conv.user_name, userText, abort.signal, user.bio
+    const { apiMessages, tokensUsed, userMsgId, droppedPartials } = await memory.buildTurnMessages(
+      convId, character, conv.user_name, userText, abort.signal, user.bio, false, body.retry === true
     );
+    // Reenvio que descartou resposta parcial: avisa o cliente para tirar a
+    // bolha velha da tela (o banco já não a tem, senão diverge no refresh).
+    if (body.retry === true && droppedPartials > 0) sse({ type: 'reset' });
     // 2) Stream + polidor + salvamento + memória em segundo plano
     await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, { user_message_id: userMsgId });
   } catch (err) {

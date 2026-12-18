@@ -1792,6 +1792,11 @@ async function consumeStream(res, typing, appendEl = null) {
             .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
             .replace(/\n/g, '<br>');
           smartScroll($('messages'));
+        } else if (obj.type === 'reset') {
+          // Turno refeito após reenvio: o servidor descartou a resposta
+          // parcial; remove a bolha velha da tela para bater com o histórico.
+          const old = $('messages').querySelectorAll('.msg.assistant');
+          if (old.length) old[old.length - 1].remove();
         } else if (obj.type === 'replace') {
           // Polidor condicional: o servidor reescreveu a resposta em prosa
           // corrida; troca o conteúdo da bolha pelo texto corrigido.
@@ -1893,7 +1898,7 @@ function abortNote() {
 // Última mensagem enviada com sucesso no front (para o reenvio pós-queda).
 let lastSentText = '';
 
-async function send(textOverride = null, reuseUserBubble = false) {
+async function send(textOverride = null, reuseUserBubble = false, retry = false) {
   if (streaming || !currentConv) return;
   // Segurança: só aceita texto de verdade (um evento de clique acidental
   // nunca deve virar "mensagem").
@@ -1917,7 +1922,7 @@ async function send(textOverride = null, reuseUserBubble = false) {
     const res = await fetch(`/api/conversations/${currentConv.id}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: text }),
+      body: JSON.stringify({ content: text, retry: retry === true }),
       signal: activeAbort.signal,
     });
     if (!checkAuth(res)) return;
@@ -1954,12 +1959,13 @@ async function send(textOverride = null, reuseUserBubble = false) {
   }
 }
 
-// Reenvio pós-queda: remove avisos de erro antigos e reenvia a mesma
-// mensagem sem criar bolha nova (o servidor reaproveita a linha existente).
+// Reenvio pós-queda: remove avisos de erro antigos e REFÁZ o último turno
+// (retry=true): o servidor reaproveita a linha do usuário e descarta qualquer
+// resposta parcial gerada depois dela, avisando via evento "reset".
 function resendLast() {
   if (!lastSentText || streaming) return;
   $('messages').querySelectorAll('.msg.error').forEach((n) => n.remove());
-  send(lastSentText, true);
+  send(lastSentText, true, true);
 }
 
 // ---------- notificações (falha de envio com o app em segundo plano) ----------
