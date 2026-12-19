@@ -43,10 +43,19 @@ function needsPolish(text) {
   const t = String(text || '').trim();
   if (t.length < 150) return false; // respostas curtas raramente são o problema
 
+  // Lista de palavras enroladas em asteriscos ("*Silêncio.* *Ero.* *Cestas.*"):
+  // em conversas longas o modelo degenera nisso, quase sempre em UMA linha
+  // só — por isso a regra é por densidade e é checada ANTES da trava de
+  // quantidade de linhas.
+  const wrapped = (t.match(/\*[^*\n]+\*/g) || []).length;
+  const words = (t.match(/[\p{L}\p{N}'’\-]+/gu) || []).length;
+  const wrappedRatio = words ? wrapped / words : 0;
+  if (wrapped >= 6 && wrappedRatio >= 0.4) return true;
+
   const lines = t.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   if (lines.length < 3) return false;
 
-  const asterisks = (t.match(/\*[^*\n]+\*/g) || []).length; // *ações* (inclui **forte**)
+  const asterisks = wrapped; // *ações* (inclui **forte**)
   // trechos soltos entre aspas — cobre "aspas", ''aspas'' e “aspas”
   const quoteSpans =
     (t.match(/"[^"\n]{1,60}"/g) || []).length +
@@ -56,17 +65,8 @@ function needsPolish(text) {
   const shortLines = lines.filter((l) => l.split(/\s+/).length <= 5).length;
   const shortRatio = shortLines / lines.length;
 
-  // Lista de palavras enroladas em asteriscos ("*Silêncio.* *Ero.* *Cestas.*"):
-  // em conversas longas o modelo degenera nisso, quase sempre em UMA linha
-  // só — por isso a regra é por densidade, não por quantidade de linhas.
-  const wrapped = (t.match(/\*[^*\n]+\*/g) || []).length;
-  const words = (t.match(/[\p{L}\p{N}'’\-]+/gu) || []).length;
-  const wrappedRatio = words ? wrapped / words : 0;
-  const isKeywordList = wrapped >= 6 && wrappedRatio >= 0.4;
-
   let score = 0;
-  if (isKeywordList) score += 4; // dispara sozinha: é o degenerar clássico
-  else if (asterisks >= 6) score += 2;
+  if (asterisks >= 6) score += 2;
   else if (asterisks >= 3) score += 1;
   if (quoteSpans >= 4) score += 2;
   else if (quoteSpans >= 2) score += 1;
