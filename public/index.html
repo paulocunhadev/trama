@@ -412,6 +412,9 @@
     overflow-y: auto; padding: 30px 14px;
   }
   #charModal.open, #profileModal.open, #memModal.open, #infoModal.open, #pickModal.open { display: flex; }
+  /* Seleção múltipla do modo cena no modal de escolha */
+  #pickList .listRow.sel { outline: 2px solid #58a6ff; background: rgba(88, 166, 255, 0.08); }
+  #pickList .listRow.sel .lrName::before { content: '✓ '; color: #58a6ff; }
   .infoBody { margin-top: 10px; font-size: 13px; line-height: 1.65; color: var(--text); }
   .infoBody .infoLabel { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin: 12px 0 3px; }
   .infoBody .infoText { white-space: pre-wrap; }
@@ -741,9 +744,13 @@
   <div class="modalCard">
     <div class="modalHead">
       <div>💬 Com quem conversar?</div>
+      <button type="button" class="btn" id="pickSceneBtn" title="Criar uma cena com vários personagens">🎭 Cena</button>
       <button type="button" class="iconBtn" id="pickClose" title="Fechar">✕</button>
     </div>
     <div id="pickList"></div>
+    <div id="pickSceneBar" style="display:none;padding:10px 14px;border-top:1px solid var(--border)">
+      <button type="button" class="btn primary" id="pickSceneGo" style="width:100%">🎭 Entrar na cena</button>
+    </div>
   </div>
 </div>
 
@@ -1490,22 +1497,72 @@ function openPickModal() {
           <div class="lrName">${esc(c.name)}</div>
           <div class="lrMeta">${esc(c.tagline || String(c.persona || '').slice(0, 80))}</div>
         </div>`;
-      row.addEventListener('click', () => { $('pickModal').classList.remove('open'); newConversation(c); });
+      row.dataset.charId = c.id;
+      row.addEventListener('click', () => {
+        if (!pickSceneMode) { $('pickModal').classList.remove('open'); newConversation(c); return; }
+        // Modo cena: seleciona/desseleca em vez de abrir a conversa direto.
+        if (pickSel.has(c.id)) { pickSel.delete(c.id); row.classList.remove('sel'); }
+        else { pickSel.add(c.id); row.classList.add('sel'); }
+        pickRefreshGo();
+      });
       box.appendChild(row);
     }
   };
   section('Meus', mine);
   section('Outros', others);
+  // Abre sempre no modo simples; a cena é um modo alternativo dentro do modal.
+  pickSceneMode = false;
+  pickSel.clear();
+  $('pickSceneBar').style.display = 'none';
+  $('pickSceneBtn').textContent = '🎭 Cena';
   $('pickModal').classList.add('open');
 }
 $('pickClose').addEventListener('click', () => $('pickModal').classList.remove('open'));
 $('pickModal').addEventListener('click', (e) => { if (e.target === $('pickModal')) $('pickModal').classList.remove('open'); });
+
+// ---------- modo cena: seleção múltipla de personagens ----------
+let pickSceneMode = false;
+const pickSel = new Set();
+function pickRefreshGo() {
+  $('pickSceneGo').textContent = pickSel.size
+    ? `🎭 Entrar na cena (${pickSel.size})`
+    : '🎭 Escolha ao menos um personagem';
+}
+$('pickSceneBtn').addEventListener('click', () => {
+  pickSceneMode = !pickSceneMode;
+  $('pickSceneBar').style.display = pickSceneMode ? '' : 'none';
+  $('pickSceneBtn').textContent = pickSceneMode ? '✕ Cancelar' : '🎭 Cena';
+  if (!pickSceneMode) {
+    pickSel.clear();
+    document.querySelectorAll('#pickList .listRow.sel').forEach((n) => n.classList.remove('sel'));
+  }
+  pickRefreshGo();
+});
+$('pickSceneGo').addEventListener('click', async () => {
+  const sel = characters.filter((c) => pickSel.has(c.id));
+  if (!sel.length) { toast('Escolha ao menos um personagem.'); return; }
+  $('pickModal').classList.remove('open');
+  const r = await fetch('/api/conversations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ characterId: sel[0].id, characterIds: sel.map((c) => c.id) }),
+  });
+  if (!checkAuth(r)) return;
+  const conv = await r.json();
+  if (conv.error) { toast(conv.error); return; }
+  currentChar = sel[0];
+  $('hdrTitle').textContent = sel.map((c) => c.name).join(' · ');
+  showView('chat');
+  await openConversation(conv);
+});
 
 async function openConversation(conv) {
   currentConv = conv;
   const r = await fetch(`/api/conversations/${conv.id}/messages`);
   if (!checkAuth(r)) return;
   const j = await r.json();
+  // Cena com elenco: o cabeçalho passa a mostrar todos os personagens.
+  if (Array.isArray(j.cast) && j.cast.length > 1) $('hdrTitle').textContent = j.cast.map((c) => c.name).join(' · ');
   applyChatBg(j.character || currentChar);
   renderMessages(j.messages || [], conv);
   renderSceneBar(j);
@@ -1931,7 +1988,7 @@ async function send(textOverride = null, reuseUserBubble = false, retry = false)
       const j = await res.json().catch(() => ({}));
       throw new Error(j.error || ('HTTP ' + res.status));
     }
-    await consumeStream(res, typing);
+    notifyReplyReady(await consumeStream(res, typing));
   } catch (err) {
     stopTyping(typing);
     if (err.name === 'AbortError') abortNote();
@@ -1980,6 +2037,16 @@ function notifyFailure(msg) {
     new Notification('Trama — mensagem não enviada', { body: msg, icon: '/icon-512.jpg' });
   } catch { /* alguns navegadores exigem service worker; o aviso na tela já basta */ }
 }
+// Resposta pronta com o app em segundo plano: avisa em vez de exigir que a
+// pessoa fique olhando a tela esperando o personagem responder.
+function notifyReplyReady(el) {
+  if (!el || !document.hidden) return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const body = String(el.dataset.raw || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 90) || 'respondeu';
+  try {
+    new Notification(`Trama — ${currentChar.name} respondeu`, { body, icon: '/icon-512.jpg' });
+  } catch { /* alguns navegadores exigem service worker */ }
+}
 
 // "Regerar": apaga a última resposta no servidor e gera outra em streaming.
 async function regenerate() {
@@ -2001,7 +2068,7 @@ async function regenerate() {
       const j = await res.json().catch(() => ({}));
       throw new Error(j.error || ('HTTP ' + res.status));
     }
-    await consumeStream(res, typing);
+    notifyReplyReady(await consumeStream(res, typing));
   } catch (err) {
     stopTyping(typing);
     if (err.name === 'AbortError') abortNote();
@@ -2132,7 +2199,7 @@ async function refromFrom(msgId) {
       const j = await res.json().catch(() => ({}));
       throw new Error(j.error || ('HTTP ' + res.status));
     }
-    await consumeStream(res, typing);
+    notifyReplyReady(await consumeStream(res, typing));
   } catch (err) {
     stopTyping(typing);
     if (err.name === 'AbortError') abortNote();

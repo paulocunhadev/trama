@@ -38,6 +38,31 @@ function estimateTokens(text) {
   return Math.ceil(text.length / 3.5);
 }
 
+/** Normaliza um fato para comparação tolerante (minúsculas, sem acento/pontuação). */
+function normFact(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Conjunto de fatos normalizados de uma conversa (para deduplicar). */
+function loadFactSet(conversationId) {
+  return new Set(
+    db.prepare('SELECT fact FROM facts WHERE conversation_id = ?').all(conversationId)
+      .map((r) => normFact(r.fact))
+      .filter(Boolean)
+  );
+}
+
+/** Fato repetido? Exato, contido ou contendo outro já salvo — em conversas
+ *  longas o modelo tende a reformular o mesmo ponto e inflar a memória. */
+function isNearDuplicate(text, set) {
+  const a = normFact(text);
+  if (!a) return true;
+  if (set.has(a)) return true;
+  for (const e of set) if (e.includes(a) || a.includes(e)) return true;
+  return false;
+}
+
 function cosineSimilarity(a, b) {
   let dot = 0, na = 0, nb = 0;
   const n = Math.min(a.length, b.length);
@@ -91,6 +116,13 @@ function searchMemories(conversationId, queryVec, excludeMessageIds, k) {
 async function buildTurnMessages(conversationId, character, userName, userText, signal, userBio, regen = false, retry = false) {
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
   if (!conv) throw Object.assign(new Error('Conversa não encontrada.'), { status: 404 });
+
+  // Elenco da cena: quando a conversa reúne vários personagens, o prompt
+  // passa a interpretá-los todos. Conversas antigas (sem linhas de elenco)
+  // caem no comportamento de personagem único.
+  const cast = db.prepare(
+    'SELECT c.* FROM conversation_cast k JOIN characters c ON c.id = k.character_id WHERE k.conversation_id = ? ORDER BY (c.id = ?) DESC, k.rowid'
+  ).all(conversationId, conv.character_id);
 
   // 1) Salva a mensagem do usuário (exceto em "regerar": a última já está no banco)
   let embedPromise = Promise.resolve();
@@ -181,7 +213,7 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
   let summaryUse = conv.summary;
   const estTotal = () =>
     estimateTokens(
-      buildSystemPrompt({ character: charUse, userName, userBio, facts: factsUse, summary: summaryUse, memories: memoriesUse })
+      buildSystemPrompt({ character: charUse, cast, userName, userBio, facts: factsUse, summary: summaryUse, memories: memoriesUse })
     ) + recentUse.reduce((acc, m) => acc + estimateTokens(m.content), 0);
 
   let tokensUsed = estTotal();
@@ -208,6 +240,7 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
 
   const systemPrompt = buildSystemPrompt({
     character: charUse,
+    cast,
     userName,
     userBio,
     facts: factsUse,
@@ -285,17 +318,13 @@ async function extractKeyPoints(conv) {
   db.prepare('UPDATE conversations SET points_upto_id = ? WHERE id = ?').run(lastId, conv.id);
 
   if (!parsed || !Array.isArray(parsed.pontos)) return { extracted: 0 };
-  const existing = new Set(
-    db.prepare('SELECT fact FROM facts WHERE conversation_id = ?').all(conv.id)
-      .map((r) => r.fact.trim().toLowerCase())
-  );
+  const existing = loadFactSet(conv.id);
   const insFact = db.prepare('INSERT INTO facts (conversation_id, fact) VALUES (?, ?)');
   let extracted = 0;
   for (const f of parsed.pontos) {
     if (typeof f !== 'string' || !f.trim()) continue;
-    const key = f.trim().toLowerCase();
-    if (existing.has(key)) continue; // evita duplicata exata
-    existing.add(key);
+    if (isNearDuplicate(f, existing)) continue; // evita repetição (inclusive quase-idêntica)
+    existing.add(normFact(f));
     insFact.run(conv.id, f.trim());
     extracted += 1;
     if (extracted >= 5) break; // no máximo 5 pontos por lote
@@ -376,6 +405,8 @@ async function compact(conv, toCompact) {
         `TRECHOS NOVOS A COMPACTAR:\n${transcript}\n\n` +
         'Produza um resumo único e atualizado (máx. 800 tokens) preservando: eventos, decisões, ' +
         'promessas, segredos revelados, mudanças de relacionamento e estado emocional dos personagens. ' +
+        'O resumo deve ser PROSA CORRIDA coesa (2 a 4 parágrafos), nunca lista de tópicos, e terminar ' +
+        'citando os fios em aberto (promessas, ameaças e decisões pendentes). ' +
         'Também liste fatos objetivos e duráveis (nomes, lugares, eventos, preferências) como frases curtas. ' +
         'Escreva em português.',
     },
@@ -403,10 +434,12 @@ async function compact(conv, toCompact) {
 
   const facts = Array.isArray(parsed.fatos) ? parsed.fatos.filter((f) => typeof f === 'string' && f.trim()) : [];
   const insFact = db.prepare('INSERT INTO facts (conversation_id, fact) VALUES (?, ?)');
+  const existing = loadFactSet(conv.id);
   for (const f of facts.slice(0, 10)) {
-    // evita duplicatas exatas
-    const dup = db.prepare('SELECT 1 FROM facts WHERE conversation_id = ? AND fact = ?').get(conv.id, f.trim());
-    if (!dup) insFact.run(conv.id, f.trim());
+    // evita duplicatas exatas E quase-idênticas (o modelo reformula o mesmo fato)
+    if (isNearDuplicate(f, existing)) continue;
+    existing.add(normFact(f));
+    insFact.run(conv.id, f.trim());
   }
   console.log(`[memory] conversa ${conv.id} compactada: ${toCompact.length} mensagens -> resumo (${facts.length} fatos novos).`);
 }

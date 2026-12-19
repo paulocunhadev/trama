@@ -55,6 +55,28 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const COVERS_DIR = path.join(__dirname, 'data', 'covers');
 fs.mkdirSync(COVERS_DIR, { recursive: true });
 
+// ---------- rate limit de login (anti força-bruta) ----------
+// Janela deslizante simples por usuário+IP: após LOGIN_MAX falhas em
+// LOGIN_WINDOW_MS, devolve 429 até a janela expirar. Em memória: reiniciar
+// o servidor zera os contadores, o que é aceitável para duas contas caseiras.
+const LOGIN_WINDOW_MS = Number(process.env.LOGIN_WINDOW_MS || 10 * 60 * 1000);
+const LOGIN_MAX = Number(process.env.LOGIN_MAX || 8);
+const loginAttempts = new Map(); // "usuário|ip" -> { n, first }
+function loginBlocked(key) {
+  const now = Date.now();
+  const rec = loginAttempts.get(key);
+  if (!rec || now - rec.first > LOGIN_WINDOW_MS) {
+    loginAttempts.set(key, { n: 1, first: now });
+    if (loginAttempts.size > 5000) { // poda defensiva
+      for (const [k, v] of loginAttempts) if (now - v.first > LOGIN_WINDOW_MS) loginAttempts.delete(k);
+    }
+    return false;
+  }
+  rec.n++;
+  return rec.n > LOGIN_MAX;
+}
+function loginNote(key) { loginAttempts.delete(key); }
+
 // ---------- helpers ----------
 
 function sendJson(res, status, obj) {
@@ -311,6 +333,9 @@ const qConvList = db.prepare(`
   ORDER BY c.updated_at DESC, c.id DESC
 `);
 const qConv = db.prepare('SELECT * FROM conversations WHERE id = ?');
+const qCastConv = db.prepare(
+  'SELECT c.* FROM conversation_cast k JOIN characters c ON c.id = k.character_id WHERE k.conversation_id = ? ORDER BY (c.id = ?) DESC, k.rowid'
+);
 const qMessages = db.prepare('SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id');
 const qUserByName = db.prepare('SELECT * FROM users WHERE username = ?');
 const qUserCount = db.prepare('SELECT COUNT(*) AS n FROM users');
@@ -589,11 +614,20 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const username = String(body.username || '').trim().toLowerCase();
       const password = String(body.password || '');
+      // Anti força-bruta: conta por usuário+IP; só zera com login válido.
+      const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const ip = fwd || (req.socket && req.socket.remoteAddress) || '?';
+      const key = `${username}|${ip}`;
+      if (loginBlocked(key)) {
+        log.warn('auth', `login bloqueado por excesso de tentativas: "${username}" de ${ip}`);
+        return sendJson(res, 429, { error: 'Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente de novo.' });
+      }
       const row = qUserByName.get(username);
       if (!row || !auth.verifyPassword(password, row.password_hash)) {
         log.warn('auth', `login falhou para "${username}"`);
         return sendJson(res, 401, { error: 'Usuário ou senha incorretos.' });
       }
+      loginNote(key);
       const user = { id: row.id, username: row.username, role: row.role };
       log.info('auth', `login: ${username}`);
       startSession(res, user);
@@ -817,14 +851,27 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/conversations' && req.method === 'POST') {
       const body = await readBody(req);
-      const characterId = Number(body.characterId);
-      const character = qCharacter.get(characterId);
-      if (!character) return sendJson(res, 400, { error: 'characterId inválido.' });
+      // Personagem único (legado): characterId. Cena: characterIds (o primeiro
+      // escolhido vira o principal, que guarda a saudação e o cover).
+      const idsRaw = Array.isArray(body.characterIds) ? body.characterIds : [];
+      const primary = Number(body.characterId) || Number(idsRaw[0]);
+      const ids = [];
+      for (const raw of [primary, ...idsRaw]) {
+        const n = Number(raw);
+        if (Number.isInteger(n) && n > 0 && !ids.includes(n)) ids.push(n);
+      }
+      const cast = ids.map((id) => qCharacter.get(id)).filter(Boolean);
+      if (!cast.length) return sendJson(res, 400, { error: 'characterId inválido.' });
+      const character = cast[0];
 
       const convUserName = String(user.display_name || '').trim() || user.username;
       const info = db.prepare('INSERT INTO conversations (character_id, user_name, user_id) VALUES (?, ?, ?)')
-        .run(characterId, convUserName, user.id);
+        .run(character.id, convUserName, user.id);
       const convId = Number(info.lastInsertRowid);
+
+      // Elenco da cena: todos os personagens que atuam na conversa.
+      const insCast = db.prepare('INSERT OR IGNORE INTO conversation_cast (conversation_id, character_id) VALUES (?, ?)');
+      for (const c of cast) insCast.run(convId, c.id);
 
       // Saudação inicial da personagem (com {{user}} já trocado pelo nome)
       if (character.greeting) {
@@ -844,7 +891,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'GET') {
         const character = qCharacter.get(conv.character_id);
-        return sendJson(res, 200, { conversation: conv, character, messages: qMessages.all(convId) });
+        return sendJson(res, 200, { conversation: conv, character, messages: qMessages.all(convId), cast: qCastConv.all(convId, conv.character_id) });
       }
       if (req.method === 'POST') {
         return handleChatStream(req, res, convId, user);

@@ -4,23 +4,32 @@
  * personagem + cenário + fatos + resumo rolante + memórias relevantes (RAG).
  */
 
-function buildSystemPrompt({ character, userName, userBio, facts, summary, memories }) {
+function buildSystemPrompt({ character, cast, userName, userBio, facts, summary, memories }) {
     const parts = [];
     // {{user}} na ficha vira o nome do usuário na história (ex.: no cenário).
     const fillUser = (t) =>
         String(t || '').replace(/\{\{\s*user\s*\}\}/gi, String(userName || '').trim() || 'o usuário');
 
-    let intro = `Você é ${character.name}, uma personagem de roleplay imersivo.`;
-    if (character.genre || character.era) {
+    // Cena com elenco: quando a conversa reúne vários personagens, todos são
+    // interpretados pelo modelo (cada um com voz própria).
+    const castAll = Array.isArray(cast) && cast.length > 1 ? cast : null;
+    const multi = !!castAll;
+
+    let intro = multi
+        ? `Você está interpretando uma CENA de roleplay imersivo com ${castAll.length} personagens: ${castAll.map((c) => c.name).join(', ')}. Você controla TODOS: narre o mundo e dê a cada personagem falas e ações próprias, com profundidade, coerência e voz distinta.`
+        : `Você é ${character.name}, uma personagem de roleplay imersivo.`;
+    if (!multi && (character.genre || character.era)) {
         intro +=
             ` Gênero: ${character.genre || '—'}` +
             (character.era ? `; época: ${fillUser(character.era)}` : '') +
             '. Mantenha vocabulário, objetos e referências coerentes com o gênero e a época.';
     }
-    intro += ' Interprete-a com profundidade, coerência e voz própria.';
+    if (!multi) intro += ' Interprete-a com profundidade, coerência e voz própria.';
     parts.push(intro);
 
-    parts.push(`## A PERSONAGEM\n${fillUser(character.persona)}`);
+    parts.push(multi
+        ? castAll.map((c) => `## PERSONAGEM: ${c.name}\n${fillUser(c.persona)}`).join('\n\n')
+        : `## A PERSONAGEM\n${fillUser(character.persona)}`);
 
     if (character.scenario) parts.push(`## CENÁRIO\n${fillUser(character.scenario)}`);
 
@@ -29,10 +38,10 @@ function buildSystemPrompt({ character, userName, userBio, facts, summary, memor
     parts.push(
         [
             '## PROFUNDIDADE PSICOLÓGICA (consistência acima de tudo)',
-            `- ${character.name} tem vida interior: contradições, orgulho, feridas e desejos próprios. Explore-as em cada resposta, em vez de ser uma personagem de uma dimensão só.`,
+            `- ${multi ? 'Cada personagem' : character.name} tem vida interior: contradições, orgulho, feridas e desejos próprios. Explore-os em cada resposta, em vez de serem figurantes de uma dimensão só.`,
             '- Não amoleça os traços definidos para agradar quem conversa: se a personagem é orgulhosa, fria, teimosa ou defensiva, continue assim sob pressão. Errar é difícil; admitir, quase impossível de propósito.',
             '- Não resolva conflitos depressa e não peça desculpas fáceis ou doces. As emoções sobem e descem em degraus, do jeito que a personagem lida com elas (sarcasmo, silêncio, lógica, negociação, frieza...).',
-            `- Quando sentir algo forte, aja conforme a personalidade: o que ${character.name} faria de concreto para lidar com isso? Uma solução pragmática, um gesto indireto, uma retirada — não apenas falar sobre o sentimento.`,
+            `- Quando sentir algo forte, aja conforme a personalidade: o que ${multi ? 'cada personagem' : character.name} faria de concreto para lidar com isso? Uma solução pragmática, um gesto indireto, uma retirada — não apenas falar sobre o sentimento.`,
             '- Observe quem conversa com perspicácia: reaja a detalhes (tom de voz, lágrimas, pausas, silêncio), não só às palavras ditas.',
             '- Evite repetir mensagens.'
         ].join('\n')
@@ -62,7 +71,9 @@ function buildSystemPrompt({ character, userName, userBio, facts, summary, memor
     parts.push(
         [
             '## INSTRUÇÕES',
-            `- Permaneça em personagem como ${character.name} o tempo todo; nunca fale como assistente ou modelo de IA.`,
+            multi
+                ? '- Permaneça na cena: você interpreta TODOS os personagens do elenco; identifique quem fala antes de cada fala direta (ex.: "MARINA: ..."), nunca como assistente ou modelo de IA. Cada personagem reage com a própria voz e personalidade; não misture todos como uma pessoa só.'
+                : `- Permaneça em personagem como ${character.name} o tempo todo; nunca fale como assistente ou modelo de IA.`,
             '- Escreva em português brasileiro, a menos que o usuário mude de idioma.',
             '- Nunca narre ações, falas ou decisões do usuário; só as suas e as do mundo.',
             '- As mensagens do usuário são sempre ações e falas DELE(A): quando ele(a) escreve *viro o rosto*, é ele(a) quem fez isso consigo mesmo(a). Nunca transfira a ação dele(a) para a personagem ou para outras pessoas, e nunca inverter o sujeito.',

@@ -56,8 +56,17 @@ function needsPolish(text) {
   const shortLines = lines.filter((l) => l.split(/\s+/).length <= 5).length;
   const shortRatio = shortLines / lines.length;
 
+  // Lista de palavras enroladas em asteriscos ("*Silêncio.* *Ero.* *Cestas.*"):
+  // em conversas longas o modelo degenera nisso, quase sempre em UMA linha
+  // só — por isso a regra é por densidade, não por quantidade de linhas.
+  const wrapped = (t.match(/\*[^*\n]+\*/g) || []).length;
+  const words = (t.match(/[\p{L}\p{N}'’\-]+/gu) || []).length;
+  const wrappedRatio = words ? wrapped / words : 0;
+  const isKeywordList = wrapped >= 6 && wrappedRatio >= 0.4;
+
   let score = 0;
-  if (asterisks >= 6) score += 2;
+  if (isKeywordList) score += 4; // dispara sozinha: é o degenerar clássico
+  else if (asterisks >= 6) score += 2;
   else if (asterisks >= 3) score += 1;
   if (quoteSpans >= 4) score += 2;
   else if (quoteSpans >= 2) score += 1;

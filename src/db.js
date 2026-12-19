@@ -107,6 +107,17 @@ CREATE TABLE IF NOT EXISTS checkpoints (
   created_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_ckpt_conv ON checkpoints(conversation_id);
+
+-- Elenco de cena: uma conversa pode reunir vários personagens (cena).
+-- O personagem principal continua sendo conversations.character_id;
+-- a tabela guarda todos os que atuam na cena. Conversas antigas não têm
+-- linhas aqui e o prompt continua funcionando como personagem único.
+CREATE TABLE IF NOT EXISTS conversation_cast (
+  conversation_id  INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  character_id     INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  PRIMARY KEY (conversation_id, character_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cast_conv ON conversation_cast(conversation_id);
 `);
 
 // ---------- Migração: colunas genre/era (bancos criados antes do Trama) ----------
