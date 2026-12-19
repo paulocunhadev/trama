@@ -1781,6 +1781,33 @@ function setStreamingUI(on) {
   if (!on) setTimeout(updateJumpVisibility, 80);
 }
 
+// Narrador de cena: enquanto o modelo pensa, o app descreve a cena (em vez de
+// "Fulano está digitando"). A linha sai do cenário/resumo da conversa — algo
+// já estabelecido — e só recorre a uma linha atmosférica se não houver
+// contexto. O personagem só "aparece" quando a resposta dele chega.
+function sceneNarration() {
+  const firstSentence = (txt) => {
+    const s = String(txt || '').trim();
+    if (!s) return '';
+    const m = s.match(/[^.!?…]{12,140}[.!?…]?/);
+    return (m ? m[0] : s).slice(0, 140).trim();
+  };
+  const grounded = [
+    firstSentence(currentChar && currentChar.scenario),
+    firstSentence(currentConv && currentConv.summary),
+  ].filter(Boolean);
+  if (grounded.length) return grounded[Math.floor(Math.random() * grounded.length)];
+  const atm = [
+    'a cena respira em silêncio, à espera do próximo passo',
+    'o ar fica preso; algo está por acontecer',
+    'a luz da cena muda enquanto a história amadurece',
+    'o momento se suspende entre o que foi dito e o que vem',
+  ];
+  return atm[Math.floor(Math.random() * atm.length)];
+}
+// Rótulo do narrador usado nos estados de espera (envio/regenerar/continuar).
+const narratorLabel = () => '🎬 Narrador: ' + sceneNarration();
+
 // Indicador "está escrevendo" com tempo decorrido — mostra que o app não
 // travou enquanto o modelo pensa (a demora é do modelo, não da conexão).
 function startTyping(label) {
@@ -1973,7 +2000,7 @@ async function send(textOverride = null, reuseUserBubble = false, retry = false)
   askNotifOnce(); // pede permissão de notificação na primeira mensagem
 
   setStreamingUI(true);
-  const typing = startTyping(currentChar.name + ' está escrevendo');
+  const typing = startTyping(narratorLabel());
 
   activeAbort = new AbortController();
   try {
@@ -2052,7 +2079,7 @@ function notifyReplyReady(el) {
 async function regenerate() {
   if (streaming || !currentConv) return;
   setStreamingUI(true);
-  const typing = startTyping(currentChar.name + ' está reescrevendo');
+  const typing = startTyping(narratorLabel());
   // Tira a última bolha da tela; o servidor também apaga a mensagem no banco.
   const bubbles = $('messages').querySelectorAll('.msg.assistant');
   if (bubbles.length) bubbles[bubbles.length - 1].remove();
@@ -2106,7 +2133,7 @@ async function continueLast() {
   const appendEl = lastDiv ? [...lastDiv.children].find((n) => !n.classList.contains('who')) : null;
   if (!appendEl) return;
   setStreamingUI(true);
-  const typing = startTyping((currentChar ? currentChar.name : 'A personagem') + ' está continuando');
+  const typing = startTyping(narratorLabel());
 
   activeAbort = new AbortController();
   try {
@@ -2184,7 +2211,7 @@ async function refromFrom(msgId) {
     const idx = all.findIndex((n) => n === anchor);
     for (let i = idx + 1; i < all.length; i++) all[i].remove();
   }
-  const typing = startTyping((currentChar ? currentChar.name : 'A personagem') + ' está reescrevendo a história');
+  const typing = startTyping(narratorLabel());
 
   activeAbort = new AbortController();
   try {
