@@ -336,6 +336,8 @@
   .msg .who { font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .5px; }
   .msg.error { align-self: center; background: #3d1e1e; color: #ffb4ab; border: 1px solid var(--danger); font-size: 13px; }
   .msg em { color: var(--muted); font-style: italic; }
+  /* Narrador abre a resposta: a primeira linha da cena sai em estilo narrador. */
+  .narratorLine { color: var(--muted); font-style: italic; border-left: 2px solid var(--accent); padding-left: 8px; margin-bottom: 6px; }
   .typing { align-self: flex-start; color: var(--muted); font-size: 13px; padding: 4px 15px; }
   .typing::after { content: '▍'; animation: blink 1s steps(1) infinite; color: var(--accent); }
   @keyframes blink { 50% { opacity: 0; } }
@@ -1666,6 +1668,32 @@ function refreshMsgActions() {
   box.appendChild(row);
 }
 
+// Renderiza o corpo de uma bolha: foto de cena (primeira linha), abertura do
+// narrador e texto com *ações* e **negrito**. A abertura do narrador é o
+// primeiro parágrafo de uma linha só, curto, sem aspas e sem asteriscos — o
+// modelo é instruído a separá-lo do resto com uma linha em branco.
+function bodyHtml(raw, isAssistant) {
+  let text = String(raw || '');
+  let photo = '';
+  const m = text.match(/^\[scene:(\/covers\/[A-Za-z0-9._\-]+)\]\n?/);
+  if (m) {
+    photo = `<img class="scene" src="${m[1]}" alt="foto da cena" loading="lazy"><br>`;
+    text = text.slice(m[0].length);
+  }
+  let narrator = '';
+  if (isAssistant) {
+    const parts = text.split(/\n\n+/);
+    const head = parts[0].trim();
+    if (parts.length >= 2 && head.length <= 200 && !head.includes('\n') && !head.includes('"') && !head.includes('*')) {
+      narrator = `<div class="narratorLine">🎬 ${esc(head)}</div>`;
+      text = parts.slice(1).join('\n\n');
+    }
+  }
+  return photo + narrator + esc(text)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+    .replace(/\n/g, '<br>');
+}
+
 function addBubble(role, content, conv, msgId, createdAt) {
   const div = document.createElement('div');
   div.className = 'msg ' + role;
@@ -1678,13 +1706,7 @@ function addBubble(role, content, conv, msgId, createdAt) {
   div.appendChild(who);
   const body = document.createElement('div');
   body.dataset.raw = content;
-  let html = esc(content);
-  // Foto de cena: a primeira linha "[scene:/covers/arquivo]" vira a imagem.
-  html = html.replace(/^\[scene:(\/covers\/[A-Za-z0-9._\-]+)\]\n?/, (_m, u) => `<img class="scene" src="${u}" alt="foto da cena" loading="lazy"><br>`);
-  html = html
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-    .replace(/\n/g, '<br>');
-  body.innerHTML = html;
+  body.innerHTML = bodyHtml(content, role === 'assistant');
   div.appendChild(body);
   $('messages').appendChild(div);
   if (msgId) enableEdit(body, msgId);
@@ -1752,9 +1774,8 @@ function startEdit(bodyEl, msgId) {
     const j = await r.json().catch(() => ({}));
     if (j.error) { toast(j.error); return; }
     bodyEl.dataset.raw = j.content;
-    bodyEl.innerHTML = esc(j.content)
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-      .replace(/\n/g, '<br>');
+    const wasAssistant = bodyEl.parentElement && bodyEl.parentElement.classList.contains('assistant');
+    bodyEl.innerHTML = bodyHtml(j.content, wasAssistant);
     editor.remove();
     bodyEl.style.display = '';
     toast('Mensagem revisada.');
@@ -1873,9 +1894,7 @@ async function consumeStream(res, typing, appendEl = null) {
             if ('speechSynthesis' in window) speechSynthesis.cancel();
           }
           contentEl.dataset.raw = (contentEl.dataset.raw || '') + obj.text;
-          contentEl.innerHTML = esc(contentEl.dataset.raw)
-            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-            .replace(/\n/g, '<br>');
+          contentEl.innerHTML = bodyHtml(contentEl.dataset.raw, true);
           smartScroll($('messages'));
         } else if (obj.type === 'reset') {
           // Turno refeito após reenvio: o servidor descartou a resposta
@@ -1887,9 +1906,7 @@ async function consumeStream(res, typing, appendEl = null) {
           // corrida; troca o conteúdo da bolha pelo texto corrigido.
           if (contentEl && obj.text) {
             contentEl.dataset.raw = obj.text;
-            contentEl.innerHTML = esc(obj.text)
-              .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-              .replace(/\n/g, '<br>');
+            contentEl.innerHTML = bodyHtml(obj.text, true);
             const hint = document.createElement('div');
             hint.className = 'typing';
             hint.style.opacity = '0.6';
