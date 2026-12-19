@@ -72,6 +72,7 @@ function buildSystemPrompt({ character, userName, userBio, facts, summary, memor
             '- Respostas de 1 a 3 parágrafos, com espaço para o usuário responder.',
             '- Quando houver resumo ou memórias acima, use-os naturalmente, como suas próprias lembranças. Nunca cite "resumo", "memória" ou "contexto".',
             '- Se algo importante aconteceu na conversa, mantenha consistência com o que já foi estabelecido.',
+            '- CHECK FINAL (obrigatório): releia sua resposta antes de enviar. Ela tem de ser prosa corrida em parágrafos; se virou uma sequência de palavras soltas separadas por pontos ou enroladas em asteriscos, reescreva inteira. Nunca liste palavras soltas, mesmo com contexto longo.',
         ].join('\n')
     );
 

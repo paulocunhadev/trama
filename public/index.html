@@ -1625,7 +1625,7 @@ function addBubble(role, content, conv, msgId, createdAt) {
   // Foto de cena: a primeira linha "[scene:/covers/arquivo]" vira a imagem.
   html = html.replace(/^\[scene:(\/covers\/[A-Za-z0-9._\-]+)\]\n?/, (_m, u) => `<img class="scene" src="${u}" alt="foto da cena" loading="lazy"><br>`);
   html = html
-    .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
     .replace(/\n/g, '<br>');
   body.innerHTML = html;
   div.appendChild(body);
@@ -1696,7 +1696,7 @@ function startEdit(bodyEl, msgId) {
     if (j.error) { toast(j.error); return; }
     bodyEl.dataset.raw = j.content;
     bodyEl.innerHTML = esc(j.content)
-      .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
       .replace(/\n/g, '<br>');
     editor.remove();
     bodyEl.style.display = '';
@@ -1790,7 +1790,7 @@ async function consumeStream(res, typing, appendEl = null) {
           }
           contentEl.dataset.raw = (contentEl.dataset.raw || '') + obj.text;
           contentEl.innerHTML = esc(contentEl.dataset.raw)
-            .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
+            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
             .replace(/\n/g, '<br>');
           smartScroll($('messages'));
         } else if (obj.type === 'reset') {
@@ -1804,7 +1804,7 @@ async function consumeStream(res, typing, appendEl = null) {
           if (contentEl && obj.text) {
             contentEl.dataset.raw = obj.text;
             contentEl.innerHTML = esc(obj.text)
-              .replace(/\*([^*\n]+)\*/g, '<em>*$1*</em>')
+              .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
               .replace(/\n/g, '<br>');
             const hint = document.createElement('div');
             hint.className = 'typing';
