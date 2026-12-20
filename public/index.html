@@ -2156,6 +2156,8 @@ async function regenerate() {
   try {
     const res = await fetch(`/api/conversations/${currentConv.id}/regenerate`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefer: engineValue() || undefined }),
       signal: activeAbort.signal,
     });
     if (!checkAuth(res)) return;
@@ -2208,6 +2210,8 @@ async function continueLast() {
   try {
     const res = await fetch(`/api/conversations/${currentConv.id}/continue`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefer: engineValue() || undefined }),
       signal: activeAbort.signal,
     });
     if (!checkAuth(res)) return;

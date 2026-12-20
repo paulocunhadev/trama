@@ -82,6 +82,12 @@ process.env.OPENROUTER_API_KEY = '';
 process.env.GEMINI_API_KEY = '';
 process.env.CHAT_RETRY_WAIT_MS = '10';
 process.env.THINKING = 'off';
+// Isolamento: o .env do projeto vaza para o processo de teste. Sem isto,
+// 'local' entra na cadeia (quebra a expectativa da cadeia exata) e o
+// cooldown de 5min do .env move a NIM para o fim após a 1ª falha,
+// fazendo os testes 3 e 4 responderem via Cloudflare.
+process.env.LOCAL_BASE_URL = '';
+process.env.CHAT_PROVIDER_COOLDOWN_MS = '0';
 
 const nim = require(path.join(ROOT, 'src', 'nim.js'));
 

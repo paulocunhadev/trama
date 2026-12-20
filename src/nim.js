@@ -43,7 +43,7 @@ const BASE_URL = (process.env.NIM_BASE_URL || 'https://integrate.api.nvidia.com/
 const API_KEY = process.env.NIM_API_KEY || '';
 const CHAT_MODEL = process.env.CHAT_MODEL || 'nvidia/nemotron-3-ultra-550b-a55b';
 const EMBED_MODEL = process.env.EMBED_MODEL || 'nvidia/nemotron-3.5-embed-1b';
-const REQUEST_TIMEOUT_MS = Number(process.env.NIM_TIMEOUT_MS || 180000);
+const REQUEST_TIMEOUT_MS = Number(process.env.NIM_TIMEOUT_MS || 120000);
 const RETRY_WAIT_MS = Number(process.env.CHAT_RETRY_WAIT_MS || 8000);
 
 // Modelos híbridos "pensam" antes de responder: os reasoning_tokens comem a cota

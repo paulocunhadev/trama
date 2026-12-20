@@ -380,6 +380,11 @@ async function handleChatStream(req, res, convId, user) {
   }
   if (userText.length > 8000) return sendJson(res, 400, { error: 'Mensagem muito longa (máx. 8000 caracteres).' });
 
+  // Turno novo substitui qualquer retentativa automática pendente desta
+  // conversa: sem isto, uma fila antiga ainda poderia gravar uma resposta
+  // fora de ordem depois da nova (a "mensagem duplicada" no histórico).
+  db.prepare('DELETE FROM pending_replies WHERE conversation_id = ?').run(convId);
+
   // Prepara headers SSE + controle de abort (desconexão do cliente)
   const { sse, abort } = openSse(req, res);
 
@@ -401,7 +406,9 @@ async function handleChatStream(req, res, convId, user) {
     // Horário de pico / todos os provedores fora: em vez de mandar a pessoa
     // reenviar, o turno entra na fila e o servidor tenta sozinho (fila automática).
     const retryable = [429, 502, 503, 504].includes(err.status) || /Nenhum provedor/i.test(String(err.message || ''));
-    if (apiMessages && retryable && !isAbortError(err)) {
+    // err.delivered: parte da resposta já chegou à tela e ficou salva — uma
+    // retentativa automática agora só duplicaria a resposta.
+    if (apiMessages && retryable && !isAbortError(err) && !err.delivered) {
       const maxId = db.prepare('SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?').get(convId).m || 0;
       try {
         db.prepare('INSERT INTO pending_replies (conversation_id, api_messages, attempts, next_attempt_at, created_at, last_error) VALUES (?,?,?,?,?,?)')
@@ -522,24 +529,30 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
       log.error('memory', `erro em segundo plano (conversa ${convId})`, err.message)
     );
   } catch (err) {
-    if (isAbortError(err)) {
-      // Cliente parou no meio: preserva o parcial gerado.
-      if (full && full.trim()) {
-        try {
-          if (append) {
-            const merged = append.prefix + full.trim();
-            db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(merged, append.id);
-            memory.processReplyMemory(convId, append.id, merged).catch(() => {});
-          } else {
-            const id = memory.saveReply(convId, full.trim());
-            memory.processReplyMemory(convId, id, full.trim()).catch(() => {});
-          }
-        } catch (e) {
-          log.error('chat', `erro ao salvar parcial (conversa ${convId})`, e.message);
+    const aborted = isAbortError(err);
+    // Cliente parou no meio OU o provedor quebrou no meio do stream: em
+    // qualquer caso preserva o parcial gerado — o histórico passa a bater
+    // com o que a pessoa já viu na tela.
+    const hadPartial = !!(full && full.trim());
+    if (hadPartial) {
+      try {
+        if (append) {
+          const merged = append.prefix + full.trim();
+          db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(merged, append.id);
+          memory.processReplyMemory(convId, append.id, merged).catch(() => {});
+        } else {
+          const id = memory.saveReply(convId, full.trim());
+          memory.processReplyMemory(convId, id, full.trim()).catch(() => {});
         }
+      } catch (e) {
+        log.error('chat', `erro ao salvar parcial (conversa ${convId})`, e.message);
       }
-      return;
     }
+    if (aborted) return;
+    // Já entregamos tokens ao cliente: marcar como entregue para o chamador
+    // NÃO enfileirar uma retentativa completa — sem isso, a fila gerava uma
+    // segunda resposta por cima da parcial (mensagem duplicada).
+    if (hadPartial) err.delivered = true;
     throw err;
   } finally {
     clearInterval(keepalive);
@@ -557,6 +570,18 @@ async function runPendingRow(row) {
   let messages;
   try { messages = JSON.parse(row.api_messages); }
   catch { db.prepare('DELETE FROM pending_replies WHERE id = ?').run(row.id); return; }
+  // Segurança contra resposta fora de ordem: a fila só grava se a última
+  // mensagem da conversa ainda é a do usuário que originou o turno. Se a
+  // pessoa já seguiu em frente, a retentativa antiga é descartada — sem
+  // isso ela gravaria uma resposta duplicada fora de ordem no histórico.
+  const lastMsg = db.prepare(
+    'SELECT role FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1'
+  ).get(row.conversation_id);
+  if (!lastMsg || lastMsg.role !== 'user') {
+    db.prepare('DELETE FROM pending_replies WHERE id = ?').run(row.id);
+    log.info('queue', `conversa ${row.conversation_id}: retentativa descartada (a conversa já avançou)`);
+    return;
+  }
   try {
     const result = await nim.chat(messages, {
       temperature: Number(process.env.CHAT_TEMPERATURE || 0.9),
@@ -587,6 +612,13 @@ async function runPendingRow(row) {
 }
 
 async function drainPendingQueue() {
+  // Uma conversa só tem UMA retentativa pendente de cada vez: se existirem
+  // linhas antigas da mesma conversa (o usuário mandou outra mensagem e o
+  // turno anterior ainda está na fila), as mais antigas são descartadas.
+  db.prepare(`
+    DELETE FROM pending_replies
+    WHERE id NOT IN (SELECT MAX(id) FROM pending_replies GROUP BY conversation_id)
+  `).run();
   const rows = db.prepare('SELECT * FROM pending_replies WHERE next_attempt_at <= ? ORDER BY next_attempt_at').all(Date.now());
   for (const row of rows) {
     try { await runPendingRow(row); }
@@ -1031,13 +1063,16 @@ const server = http.createServer(async (req, res) => {
       // Remove a última resposta (e o embedding dela) antes de gerar a nova.
       db.prepare('DELETE FROM embeddings WHERE message_id = ?').run(last.id);
       db.prepare('DELETE FROM messages WHERE id = ?').run(last.id);
+      // Retentativas automáticas pendentes ficam obsoletas ao regerar.
+      db.prepare('DELETE FROM pending_replies WHERE conversation_id = ?').run(convId);
 
+      const body = await readBody(req).catch(() => ({}));
       const { sse, abort } = openSse(req, res);
       try {
         const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
           convId, character, conv.user_name, lastUser.content, abort.signal, user.bio, true
         );
-        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
+        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, null, body.prefer);
       } catch (err) {
         log.error('chat', `regerar (conversa ${convId}): ${err.message}`);
         if (!res.writableEnded) {
@@ -1067,6 +1102,9 @@ const server = http.createServer(async (req, res) => {
       if (!last || last.role !== 'assistant') {
         return sendJson(res, 400, { error: 'Só dá para continuar quando a última mensagem é da personagem.' });
       }
+      // Retentativas automáticas pendentes ficam obsoletas ao continuar.
+      db.prepare('DELETE FROM pending_replies WHERE conversation_id = ?').run(convId);
+      const body = await readBody(req).catch(() => ({}));
       const { sse, abort } = openSse(req, res);
       try {
         // Contexto igual ao de regerar (regen=true não salva mensagem nova);
@@ -1085,7 +1123,7 @@ const server = http.createServer(async (req, res) => {
             'retome a cena na mesma voz e no mesmo tom, SEM repetir o que já foi escrito, sem saudação, ' +
             'sem resumir e sem pedir desculpas. Escreva só a continuação, como prosa corrida.',
         };
-        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, { id: last.id, prefix: last.content });
+        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, { id: last.id, prefix: last.content }, body.prefer);
       } catch (err) {
         log.error('chat', `continuar (conversa ${convId}): ${err.message}`);
         if (!res.writableEnded) {
@@ -1126,7 +1164,7 @@ const server = http.createServer(async (req, res) => {
         const { apiMessages, tokensUsed } = await memory.buildTurnMessages(
           convId, character, conv.user_name, msg.content, abort.signal, user.bio, true
         );
-        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed);
+        await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, null, body.prefer);
       } catch (err) {
         log.error('chat', `refrom (conversa ${convId}): ${err.message}`);
         if (!res.writableEnded) {
