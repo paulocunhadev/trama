@@ -134,6 +134,18 @@ function buildChatChain() {
       model: String(process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash').trim(),
     });
   }
+  // Local (Ollama/llama.cpp) — ÚLTIMO recurso, roda no próprio servidor.
+  // Só entra na cadeia se LOCAL_BASE_URL estiver definido; assim fica desligado
+  // por padrão e não interfere quando os provedores de nuvem estão saudáveis.
+  const localBase = String(process.env.LOCAL_BASE_URL || '').trim();
+  if (localBase) {
+    chain.push({
+      name: 'local',
+      baseUrl: localBase.replace(/\/+$/, ''),
+      apiKey: String(process.env.LOCAL_API_KEY || 'ollama').trim() || 'ollama',
+      model: String(process.env.LOCAL_MODEL || 'llama3.2:1b').trim(),
+    });
+  }
   return chain;
 }
 
