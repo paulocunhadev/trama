@@ -134,26 +134,6 @@ function buildChatChain() {
       model: String(process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash').trim(),
     });
   }
-  // Mistral La Plateforme (tier gratuito) — mais uma fonte viva na hora do pico
-  const mistKey = String(process.env.MISTRAL_API_KEY || '').trim();
-  if (mistKey) {
-    chain.push({
-      name: 'mistral',
-      baseUrl: (process.env.MISTRAL_BASE || 'https://api.mistral.ai/v1').replace(/\/+$/, ''),
-      apiKey: mistKey,
-      model: String(process.env.MISTRAL_MODEL || 'mistral-small-latest').trim(),
-    });
-  }
-  // HuggingFace Inference (router OpenAI-compatível) — cota gratuita
-  const hfKey = String(process.env.HF_API_KEY || process.env.HUGGINGFACE_API_KEY || '').trim();
-  if (hfKey) {
-    chain.push({
-      name: 'huggingface',
-      baseUrl: (process.env.HF_BASE || 'https://router.huggingface.co/v1').replace(/\/+$/, ''),
-      apiKey: hfKey,
-      model: String(process.env.HF_MODEL || 'meta-llama/Llama-3.3-70B-Instruct').trim(),
-    });
-  }
   return chain;
 }
 

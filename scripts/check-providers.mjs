@@ -77,24 +77,7 @@ if (env.GEMINI_API_KEY) {
     model: env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash',
   });
 }
-// Mistral La Plateforme
-if (env.MISTRAL_API_KEY) {
-  providers.push({
-    name: 'mistral',
-    base: base(env.MISTRAL_BASE, 'https://api.mistral.ai/v1'),
-    key: env.MISTRAL_API_KEY,
-    model: env.MISTRAL_MODEL || 'mistral-small-latest',
-  });
-}
-// HuggingFace Inference
-if (env.HF_API_KEY || env.HUGGINGFACE_API_KEY) {
-  providers.push({
-    name: 'huggingface',
-    base: base(env.HF_BASE, 'https://router.huggingface.co/v1'),
-    key: env.HF_API_KEY || env.HUGGINGFACE_API_KEY,
-    model: env.HF_MODEL || 'meta-llama/Llama-3.3-70B-Instruct',
-  });
-}
+
 
 async function ping(p) {
   const ctrl = new AbortController();
