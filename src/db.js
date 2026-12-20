@@ -133,6 +133,29 @@ CREATE TABLE IF NOT EXISTS pending_replies (
   last_error        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_pending_next ON pending_replies(next_attempt_at);
+
+-- Modo campanha solo (RPG de mesa, ex.: D&D 3.5) — totalmente separado do
+-- chat de personagens. sheet e combat guardam estado estruturado (JSON);
+-- campaign_log guarda o diálogo narrador<->jogador.
+CREATE TABLE IF NOT EXISTS campaigns (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name              TEXT NOT NULL DEFAULT '',
+  system            TEXT NOT NULL DEFAULT '3.5',
+  sheet             TEXT NOT NULL DEFAULT '{}',
+  combat            TEXT NOT NULL DEFAULT '{}',
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_campaign_user ON campaigns(user_id);
+
+CREATE TABLE IF NOT EXISTS campaign_log (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id       INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  role              TEXT NOT NULL,            -- 'user' | 'gm' | 'roll'
+  content           TEXT NOT NULL,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_camplog_camp ON campaign_log(campaign_id);
 `);
 
 // ---------- Migração: colunas genre/era (bancos criados antes do Trama) ----------

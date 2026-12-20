@@ -4,6 +4,9 @@
 # Banco de dados local
 data/
 
+# Regras de RPG em Markdown (conteúdo de livro — não versionar)
+rules/
+
 # Node
 node_modules/
 npm-debug.log*

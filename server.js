@@ -40,6 +40,8 @@ const memory = require('./src/memory');
 const auth = require('./src/auth');
 const polish = require('./src/polish');
 const log = require('./src/logger');
+const dice = require('./src/dice');
+const rules = require('./src/rules');
 
 const PORT = Number(process.env.PORT || 3000);
 // 0.0.0.0 = acessível na rede local (celular/tablet no mesmo Wi-Fi).
@@ -617,6 +619,10 @@ const server = http.createServer(async (req, res) => {
     // Página de logs (acesso de dados fica no /api/admin/logs, que exige admin)
     if (req.method === 'GET' && p === '/admin') {
       return serveStatic(res, path.join(PUBLIC_DIR, 'admin.html'), 'text/html; charset=utf-8');
+    }
+    // Modo campanha solo (RPG de mesa) — página e API separadas do chat.
+    if (req.method === 'GET' && p === '/campaign') {
+      return serveStatic(res, path.join(PUBLIC_DIR, 'campaign.html'), 'text/html; charset=utf-8');
     }
     // PWA: manifesto e service worker (instalável na tela inicial do celular)
     if (req.method === 'GET' && p === '/manifest.webmanifest') {
@@ -1421,6 +1427,136 @@ const server = http.createServer(async (req, res) => {
         GROUP BY ch.id ORDER BY tokens DESC LIMIT 20
       `).all();
       return sendJson(res, 200, { totals, by_char: byChar });
+    }
+
+    // ================= Modo campanha solo (RPG de mesa) =================
+    // Estado estruturado (ficha/combate) + dados autoritativos + narrador.
+    // Totalmente separado das conversas de personagens.
+
+    const qCamp = db.prepare('SELECT * FROM campaigns WHERE id = ?');
+    const campLog = db.prepare('SELECT * FROM campaign_log WHERE campaign_id = ? ORDER BY id');
+    const addCampLog = db.prepare('INSERT INTO campaign_log (campaign_id, role, content) VALUES (?,?,?)');
+
+    function loadCamp(res, id, u) {
+      const c = qCamp.get(id);
+      if (!c) { sendJson(res, 404, { error: 'Campanha não encontrada.' }); return null; }
+      if (c.user_id !== u.id) { sendJson(res, 403, { error: 'Esta campanha pertence a outra conta.' }); return null; }
+      return c;
+    }
+
+    // GET /api/campaigns — lista as campanhas do usuário.
+    if (p === '/api/campaigns' && req.method === 'GET') {
+      const rows = db.prepare('SELECT id, name, system, created_at FROM campaigns WHERE user_id = ? ORDER BY id DESC').all(user.id);
+      return sendJson(res, 200, { campaigns: rows });
+    }
+
+    // POST /api/campaigns — cria campanha com ficha inicial.
+    if (p === '/api/campaigns' && req.method === 'POST') {
+      const body = await readBody(req);
+      const name = String(body.name || '').trim() || 'Campanha sem nome';
+      const sheet = body.sheet && typeof body.sheet === 'object' ? body.sheet : {};
+      const info = db.prepare('INSERT INTO campaigns (user_id, name, system, sheet) VALUES (?,?,?,?)')
+        .run(user.id, name, String(body.system || '3.5'), JSON.stringify(sheet));
+      return sendJson(res, 201, { id: info.lastInsertRowid });
+    }
+
+    // GET /api/campaigns/:id — ficha, combate e log.
+    const campM = p.match(/^\/api\/campaigns\/(\d+)$/);
+    if (campM && req.method === 'GET') {
+      const c = loadCamp(res, Number(campM[1]), user);
+      if (!c) return;
+      return sendJson(res, 200, {
+        id: c.id, name: c.name, system: c.system,
+        sheet: JSON.parse(c.sheet || '{}'),
+        combat: JSON.parse(c.combat || '{}'),
+        log: campLog.all(c.id).map((r) => ({ role: r.role, content: r.content, created_at: r.created_at })),
+      });
+    }
+
+    // PUT /api/campaigns/:id/sheet — salva a ficha.
+    const sheetM = p.match(/^\/api\/campaigns\/(\d+)\/sheet$/);
+    if (sheetM && req.method === 'PUT') {
+      const c = loadCamp(res, Number(sheetM[1]), user);
+      if (!c) return;
+      const body = await readBody(req);
+      db.prepare('UPDATE campaigns SET sheet = ? WHERE id = ?').run(JSON.stringify(body.sheet || {}), c.id);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // PUT /api/campaigns/:id/combat — salva o estado de combate.
+    const combatM = p.match(/^\/api\/campaigns\/(\d+)\/combat$/);
+    if (combatM && req.method === 'PUT') {
+      const c = loadCamp(res, Number(combatM[1]), user);
+      if (!c) return;
+      const body = await readBody(req);
+      db.prepare('UPDATE campaigns SET combat = ? WHERE id = ?').run(JSON.stringify(body.combat || {}), c.id);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // POST /api/campaigns/:id/roll — rolagem autoritativa (dados do servidor).
+    const rollM = p.match(/^\/api\/campaigns\/(\d+)\/roll$/);
+    if (rollM && req.method === 'POST') {
+      const c = loadCamp(res, Number(rollM[1]), user);
+      if (!c) return;
+      const body = await readBody(req);
+      const r = dice.roll(String(body.expr || ''));
+      if (!r.ok) return sendJson(res, 400, { error: r.error });
+      const mod = r.mod > 0 ? ` +${r.mod}` : r.mod < 0 ? ` ${r.mod}` : '';
+      addCampLog.run(c.id, 'roll', `🎲 ${r.expr} = [${r.rolls.join(', ')}${mod}] = ${r.total}`);
+      return sendJson(res, 200, r);
+    }
+
+    // POST /api/campaigns/:id/chat — narrador (SSE): recebe a ação do jogador e
+    // responde como Mestre usando ficha + combate + regras recuperadas.
+    const chatM = p.match(/^\/api\/campaigns\/(\d+)\/chat$/);
+    if (chatM && req.method === 'POST') {
+      const c = loadCamp(res, Number(chatM[1]), user);
+      if (!c) return;
+      const body = await readBody(req);
+      const text = String(body.text || '').trim();
+      if (!text) return sendJson(res, 400, { error: 'Mensagem vazia.' });
+      if (text.length > 8000) return sendJson(res, 400, { error: 'Mensagem muito longa.' });
+      addCampLog.run(c.id, 'user', text);
+
+      const sheet = JSON.parse(c.sheet || '{}');
+      const combat = JSON.parse(c.combat || '{}');
+      const rulesPack = rules.rulesFor(text);
+      const sys = [
+        'Você é um Mestre de RPG de mesa narrando para um único jogador.',
+        'Sistema: D&D 3.5. Use os trechos de regra abaixo quando relevantes.',
+        rulesPack.core,
+        rulesPack.extra ? 'TRECHOS DE REGRA RELEVANTES:\n' + rulesPack.extra : '',
+        'FICHA DO PERSONAGEM:\n' + JSON.stringify(sheet),
+        'ESTADO DE COMBATE:\n' + JSON.stringify(combat),
+        'Diretrizes: narre de forma imersiva e mantenha o ritmo de sessão solo; quando precisar de um número (ataque, save, check, dano), declare a rolagem no formato "2d20+5" para que o servidor role — nunca invente o resultado do dado; descreva cenas curtas e peça a próxima ação do jogador.',
+      ].filter(Boolean).join('\n\n');
+
+      const { sse, abort } = openSse(req, res);
+      const keep = setInterval(() => sse({ type: 'ping' }), 15000);
+      try {
+        const result = await nim.chatStream(
+          [{ role: 'system', content: sys }, { role: 'user', content: text }],
+          {
+            temperature: Number(process.env.CHAT_TEMPERATURE || 0.9),
+            maxTokens: Number(process.env.CHAT_MAX_TOKENS || 2048),
+            topP: Number(process.env.CHAT_TOP_P || 0.95),
+            signal: abort.signal,
+            onDelta: (t) => sse({ type: 'delta', text: t }),
+          }
+        );
+        const full = String(result.content || '').trim();
+        if (full) addCampLog.run(c.id, 'gm', full);
+        if (!res.writableEnded) sse({ type: 'done' });
+      } catch (err) {
+        if (!isAbortError(err)) {
+          log.error('camp', `campanha ${c.id}: ${err.message}`);
+          if (!res.writableEnded) sse({ type: 'error', message: err.message || 'Erro no narrador.' });
+        }
+      } finally {
+        clearInterval(keep);
+        if (!res.writableEnded) res.end();
+      }
+      return;
     }
 
     sendJson(res, 404, { error: 'rota não encontrada' });

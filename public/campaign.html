@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trama — Campanha Solo</title>
+<style>
+  :root{ --bg:#12101a; --card:#1c1926; --card2:#242033; --line:#322c44; --tx:#ece8f4; --mut:#9a92b0;
+         --acc:#c9a0ff; --acc2:#8b6fc9; --ok:#69d29a; --bad:#e07a7a; }
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+  header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+  header h1{font-size:17px;margin:0} .badge{background:var(--acc);color:#221a33;border-radius:999px;padding:2px 10px;font-weight:700;font-size:12px}
+  .sp{flex:1} button{background:var(--acc2);color:#fff;border:0;border-radius:10px;padding:8px 14px;cursor:pointer;font-weight:600}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--tx)} button:disabled{opacity:.5;cursor:default}
+  input,textarea,select{background:var(--card2);border:1px solid var(--line);color:var(--tx);border-radius:10px;padding:8px 10px;font:inherit;width:100%}
+  .wrap{max-width:1000px;margin:0 auto;padding:16px;display:grid;gap:16px}
+  .grid{display:grid;gap:12px} .cols{grid-template-columns:1fr 1fr} @media(max-width:700px){.cols{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap} .tabs button{background:var(--card2);border:1px solid var(--line)} .tabs button.on{background:var(--acc2);border-color:var(--acc2)}
+  .muted{color:var(--mut)} .small{font-size:12px}
+  .row{display:flex;gap:8px;align-items:center} .row>*{flex:1}
+  label{display:block;font-size:12px;color:var(--mut);margin:6px 0 2px}
+  .log{max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:8px}
+  .msg{border:1px solid var(--line);border-radius:12px;padding:8px 12px;white-space:pre-wrap}
+  .msg.user{background:#2a2440} .msg.gm{background:#20301f} .msg.roll{background:#173039;color:#9fe8ff;font-family:ui-monospace,monospace}
+  .combatant{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:6px 10px;margin:6px 0}
+  .combatant .ini{font-weight:800;color:var(--acc);min-width:34px;text-align:center}
+  .hpbar{height:6px;background:#000;border-radius:4px;overflow:hidden;margin-top:4px} .hpbar>i{display:block;height:100%;background:var(--ok)}
+  .chip{display:inline-block;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:4px 10px;margin:2px;cursor:pointer;font-size:13px}
+  a{color:var(--acc)}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎲 Campanha Solo</h1><span class="badge" id="sysBadge">3.5</span>
+  <span class="sp"></span>
+  <a href="/" class="small">← voltar ao Trama</a>
+  <button class="ghost" id="logout">Sair</button>
+</header>
+
+<div class="wrap">
+  <!-- seleção/criação de campanha -->
+  <div class="card" id="pickCard">
+    <div class="row">
+      <select id="campSel"></select>
+      <button id="newCamp" style="flex:0 0 auto">+ Nova campanha</button>
+    </div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button data-t="ficha" class="on">Ficha</button>
+    <button data-t="combate">Combate</button>
+    <button data-t="dados">Dados</button>
+    <button data-t="narrador" class="">Narrador</button>
+  </div>
+
+  <!-- FICHA -->
+  <section id="t-ficha" class="card">
+    <div class="grid cols" id="sheetGrid"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="saveSheet">Salvar ficha</button>
+      <span class="muted small" id="sheetMsg"></span>
+    </div>
+  </section>
+
+  <!-- COMBATE -->
+  <section id="t-combate" class="card" hidden>
+    <div class="row"><button id="addCombatant">+ Combatente</button><button class="ghost" id="saveCombat">Salvar combate</button></div>
+    <div id="combatList" style="margin-top:10px"></div>
+    <p class="muted small">Iniciativa = 1d20+Des (role em Dados). Adicione inimigos e o HP conforme o narrador descrever.</p>
+  </section>
+
+  <!-- DADOS -->
+  <section id="t-dados" class="card" hidden>
+    <div class="row">
+      <input id="diceExpr" placeholder="ex.: 2d20+5" />
+      <button id="rollBtn" style="flex:0 0 auto">Rolar 🎲</button>
+    </div>
+    <div style="margin:8px 0">
+      <span class="chip" data-e="d20">d20</span><span class="chip" data-e="2d20+5">2d20+5</span>
+      <span class="chip" data-e="1d100">d100</span><span class="chip" data-e="4d6">4d6</span><span class="chip" data-e="1d8+2">1d8+2</span>
+    </div>
+    <div class="log" id="rollLog"></div>
+  </section>
+
+  <!-- NARRADOR -->
+  <section id="t-narrador" class="card" hidden>
+    <div class="log" id="narrLog" style="max-height:480px"></div>
+    <div class="row" style="margin-top:10px">
+      <textarea id="narrIn" rows="2" placeholder="Sua ação... (ex.: entro na taverna e observo os cliente)"></textarea>
+      <button id="narrSend" style="flex:0 0 auto">Enviar</button>
+    </div>
+    <p class="muted small">O Mestre nunca inventa número de dado: quando precisar rolar, declare a expressão (ex.: 2d20+5) e role na aba Dados — o resultado fica registrado e a narradora usa o número real.</p>
+  </section>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+let camp = null;           // {id,name,system,sheet,combat,log}
+let narrBusy = false;
+
+// ---------- auth ----------
+async function boot() {
+  const me = await fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!me) { location.href = '/'; return; }
+  $('logout').onclick = async () => { await fetch('/api/auth/logout', { method: 'POST' }); location.href = '/'; };
+  await loadList();
+}
+
+async function loadList() {
+  const j = await fetch('/api/campaigns').then((r) => r.json());
+  const sel = $('campSel');
+  sel.innerHTML = '';
+  for (const c of j.campaigns || []) {
+    const o = document.createElement('option'); o.value = c.id; o.textContent = c.name; sel.appendChild(o);
+  }
+  if (!sel.options.length) {
+    const name = prompt('Nome da campanha:', 'A Mina da Perdição');
+    if (!name) return;
+    const r = await fetch('/api/campaigns', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, sheet: defaultSheet() }) });
+    const j2 = await r.json();
+    if (j2.id) { sel.innerHTML = `<option value="${j2.id}">${name}</option>`; }
+  }
+  if (sel.options.length) await openCamp(Number(sel.value));
+  sel.onchange = () => openCamp(Number(sel.value));
+}
+
+function defaultSheet() {
+  return { name: '', classe: 'Guerreiro', nivel: 1, raca: 'Humano',
+    str: 16, dex: 14, con: 14, intel: 10, wis: 10, cha: 10,
+    hp_max: 12, hp: 12, ac: 16, bab: 1, ref: 2, fort: 4, will: 0,
+    inventario: 'espada longa, escudo, poção de cura', notas: '' };
+}
+
+async function openCamp(id) {
+  camp = await fetch('/api/campaigns/' + id).then((r) => r.json());
+  if (!camp.id) return;
+  $('sysBadge').textContent = camp.system || '3.5';
+  renderSheet(); renderCombat(); renderNarr();
+}
+
+// ---------- ficha ----------
+const FIELDS = [
+  ['name', 'Nome'], ['classe', 'Classe'], ['nivel', 'Nível'], ['raca', 'Raça'],
+  ['str', 'Força'], ['dex', 'Destreza'], ['con', 'Constituição'], ['intel', 'Inteligência'], ['wis', 'Sabedoria'], ['cha', 'Carisma'],
+  ['hp_max', 'PV máx'], ['hp', 'PV atual'], ['ac', 'CA'], ['bab', 'BAB'],
+  ['ref', 'Res Fort'], ['fort', 'Res Ref'], ['will', 'Res Vont'],
+];
+function renderSheet() {
+  const s = camp.sheet || {};
+  const g = $('sheetGrid'); g.innerHTML = '';
+  for (const [k, label] of FIELDS) {
+    const d = document.createElement('div');
+    d.innerHTML = `<label>${label}</label><input data-k="${k}" value="${s[k] ?? ''}">`;
+    g.appendChild(d);
+  }
+  const inv = document.createElement('div'); inv.style.gridColumn = '1 / -1';
+  inv.innerHTML = `<label>Inventário / notas</label><textarea data-k="inventario" rows="2">${s.inventario ?? ''}</textarea>`;
+  g.appendChild(inv);
+  const notas = document.createElement('div'); notas.style.gridColumn = '1 / -1';
+  notas.innerHTML = `<label>Notas da campanha</label><textarea data-k="notas" rows="2">${s.notas ?? ''}</textarea>`;
+  g.appendChild(notas);
+  $('sheetMsg').textContent = '';
+}
+$('saveSheet').onclick = async () => {
+  const s = {};
+  document.querySelectorAll('#sheetGrid [data-k]').forEach((el) => {
+    const v = el.value.trim();
+    s[el.dataset.k] = (el.type === 'number' || /^\d+$/.test(v)) && el.dataset.k !== 'name' && el.dataset.k !== 'classe' && el.dataset.k !== 'raca' ? Number(v) : v;
+  });
+  camp.sheet = s;
+  await fetch(`/api/campaigns/${camp.id}/sheet`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sheet: s }) });
+  $('sheetMsg').textContent = 'Ficha salva ✔';
+};
+
+// ---------- combate ----------
+function renderCombat() {
+  const list = $('combatList'); list.innerHTML = '';
+  const c = camp.combat || { combatants: [] };
+  c.combatants = c.combatants || [];
+  c.combatants.forEach((ct, i) => {
+    const div = document.createElement('div'); div.className = 'combatant';
+    const hpPct = ct.hp_max ? Math.max(0, Math.round((ct.hp / ct.hp_max) * 100)) : 0;
+    div.innerHTML = `<span class="ini">${ct.ini ?? '-'}</span>
+      <div style="flex:1"><b>${ct.name || '?'}</b> <span class="muted small">HP ${ct.hp ?? '?'}/${ct.hp_max ?? '?'} CA ${ct.ac ?? '?'}</span>
+      <div class="hpbar"><i style="width:${hpPct}%"></i></div></div>
+      <button class="ghost" data-del="${i}" style="flex:0 0 auto">×</button>`;
+    list.appendChild(div);
+  });
+  list.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => { c.combatants.splice(Number(b.dataset.del), 1); renderCombat(); }));
+}
+$('addCombatant').onclick = () => {
+  const name = prompt('Nome do combatente:', 'Goblin'); if (!name) return;
+  camp.combat = camp.combat || { combatants: [] };
+  camp.combat.combatants.push({ name, ini: 0, hp: 7, hp_max: 7, ac: 15 });
+  renderCombat();
+};
+$('saveCombat').onclick = async () => {
+  await fetch(`/api/campaigns/${camp.id}/combat`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ combat: camp.combat }) });
+  alert('Combate salvo ✔');
+};
+
+// ---------- dados ----------
+async function doRoll(expr) {
+  const r = await fetch(`/api/campaigns/${camp.id}/roll`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expr }) }).then((r) => r.json());
+  if (r.error) { alert(r.error); return; }
+  const mod = r.mod > 0 ? ` +${r.mod}` : r.mod < 0 ? ` ${r.mod}` : '';
+  addLine('roll', `🎲 ${r.expr} = [${r.rolls.join(', ')}${mod}] = ${r.total}`);
+}
+$('rollBtn').onclick = () => { const e = $('diceExpr').value.trim(); if (e) doRoll(e); };
+document.querySelectorAll('.chip').forEach((ch) => (ch.onclick = () => { $('diceExpr').value = ch.dataset.e; doRoll(ch.dataset.e); }));
+
+function addLine(role, text) {
+  const box = role === 'roll' ? $('rollLog') : $('narrLog');
+  const d = document.createElement('div'); d.className = 'msg ' + role; d.textContent = text; box.appendChild(d); box.scrollTop = box.scrollHeight;
+  return d;
+}
+
+// ---------- narrador ----------
+function renderNarr() {
+  const box = $('narrLog'); box.innerHTML = '';
+  for (const m of camp.log || []) addLine(m.role, m.content);
+}
+$('narrSend').onclick = async () => {
+  const text = $('narrIn').value.trim(); if (!text || narrBusy || !camp) return;
+  $('narrIn').value = ''; narrBusy = true; $('narrSend').disabled = true;
+  addLine('user', text);
+  const d = addLine('gm', '…');
+  try {
+    const res = await fetch(`/api/campaigns/${camp.id}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''; let acc = '';
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          const o = JSON.parse(line.slice(6));
+          if (o.type === 'delta') { acc += o.text; d.textContent = acc; }
+          else if (o.type === 'error') { d.textContent = '⚠ ' + o.message; }
+        }
+      }
+      $('narrLog').scrollTop = $('narrLog').scrollHeight;
+    }
+    if (!acc) d.remove();
+  } catch (e) { d.textContent = '⚠ erro de rede'; }
+  narrBusy = false; $('narrSend').disabled = false;
+};
+
+// ---------- tabs ----------
+document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  for (const t of ['ficha', 'combate', 'dados', 'narrador']) $('t-' + t).hidden = (t !== b.dataset.t);
+}));
+
+boot();
+</script>
+</body>
+</html>
