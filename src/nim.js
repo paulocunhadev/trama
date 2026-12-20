@@ -377,6 +377,11 @@ async function withChatFallback(run, messages, opts, bodyFor) {
       attempts.push({ name: prov.name, ms, ok: false });
       if (delivered) throw err; // conteúdo já entregue: não pode trocar de provedor
       failures.push(`${prov.name}: ${err.message}`);
+      // 400 "DEGRADED function" é instabilidade do lado da NVIDIA: coloca o
+      // provedor em cooldown para não queimar uma requisição (e um WARN) a
+      // cada mensagem durante a janela degradada. Quando ela se recupera o
+      // cooldown expira e ela volta a ser usada normalmente.
+      if (err.status === 400 && /DEGRADED/i.test(String(err.message))) coolProvider(prov.name);
       const next = ordered[i + 1];
       if (next) {
         log.warn('chat', `${prov.name} falhou em ${(ms / 1000).toFixed(1)}s — tentando o provedor ${next.name}`, err.message);
