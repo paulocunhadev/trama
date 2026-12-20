@@ -50,7 +50,7 @@ const DEFAULT_MAX_TOKENS = Number(process.env.CHAT_MAX_TOKENS || 4096);
 // Tempo máximo SEM nenhum token do provedor de fallback antes de tentar o
 // próximo (25s por padrão) — nada de esperar 3 minutos por quem está fora.
 const FALLBACK_ENABLED = !['0', 'false', 'off'].includes(String(process.env.CHAT_FALLBACK || 'on').toLowerCase());
-const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 15000);
+const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 5000);
 
 // Cooldown por provedor: depois de 429/5xx/timeout, o provedor sai da cadeia
 // por alguns minutos em vez de queimar o relógio de primeiro token a cada
@@ -152,6 +152,11 @@ function buildChatChain() {
 /** Nomes dos provedores de chat configurados (diagnóstico, sem chaves). */
 function chatProviders() {
   return buildChatChain().map((p) => p.name);
+}
+
+/** Provedores configurados com o modelo atual (para o seletor da UI). */
+function engines() {
+  return buildChatChain().map((p) => ({ name: p.name, model: p.model }));
 }
 
 /**
@@ -340,7 +345,14 @@ async function withChatFallback(run, messages, opts, bodyFor) {
   const failures = [];
   // Provedores em cooldown vão para o fim: em horário de pico o app escolhe
   // primeiro quem está vivo, em vez de queimar o relógio com quem está lotado.
-  const ordered = [...chain.filter((p) => !inCooldown(p.name)), ...chain.filter((p) => inCooldown(p.name))];
+  let ordered = [...chain.filter((p) => !inCooldown(p.name)), ...chain.filter((p) => inCooldown(p.name))];
+  // Se o usuário escolheu um provedor/modelo, ele vai para o TOPO da cadeia;
+  // os demais continuam como fallback caso o escolhido falhe.
+  const prefer = String(opts.prefer || '').trim();
+  if (prefer) {
+    const pi = ordered.findIndex((p) => p.name === prefer);
+    if (pi > 0) ordered = [ordered[pi], ...ordered.slice(0, pi), ...ordered.slice(pi + 1)];
+  }
   for (let i = 0; i < ordered.length; i++) {
     const prov = ordered[i];
     try {
@@ -429,6 +441,7 @@ module.exports = {
   listModels,
   hasKey,
   chatProviders,
+  engines,
   CHAT_MODEL,
   EMBED_MODEL,
   BASE_URL,

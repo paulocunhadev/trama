@@ -395,7 +395,7 @@ async function handleChatStream(req, res, convId, user) {
     // bolha velha da tela (o banco já não a tem, senão diverge no refresh).
     if (body.retry === true && droppedPartials > 0) sse({ type: 'reset' });
     // 2) Stream + polidor + salvamento + memória em segundo plano
-    await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, { user_message_id: userMsgId });
+    await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, { user_message_id: userMsgId }, null, body.prefer);
   } catch (err) {
     log.error('chat', `conversa ${convId}: ${err.message}`);
     // Horário de pico / todos os provedores fora: em vez de mandar a pessoa
@@ -449,7 +449,7 @@ function isAbortError(err) {
  * envio normal quanto pelo "regerar". Se o cliente parar no meio (abort),
  * o parcial gerado é salvo para a história continuar de onde parou.
  */
-async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}, append = null) {
+async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}, append = null, prefer = null) {
   let full = '';
   // Keep-alive da conexão SSE: um comentário a cada 15s evita que proxies
   // reversos (nginx etc.) ou redes instáveis fechem a conexão durante
@@ -464,6 +464,7 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
       maxTokens: Number(process.env.CHAT_MAX_TOKENS || 4096),
       topP: Number(process.env.CHAT_TOP_P || 0.95),
       signal: abort.signal,
+      prefer: prefer || undefined,
       onDelta: (piece) => {
         full += piece;
         if (!res.writableEnded) sse({ type: 'token', text: piece });
@@ -727,6 +728,17 @@ const server = http.createServer(async (req, res) => {
     const user = currentUser(req);
     if (!user) return sendJson(res, 401, { error: 'Não autenticado.' });
     const isAdmin = user.role === 'admin';
+
+    // GET /api/chat/engines — provedores/modelos configurados (seletor da UI).
+    if (p === '/api/chat/engines' && req.method === 'GET') {
+      const LABELS = {
+        nvidia: 'NVIDIA NIM', cloudflare: 'Cloudflare', groq: 'Groq',
+        openrouter: 'OpenRouter', gemini: 'Gemini', local: 'Local (Ollama)',
+      };
+      return sendJson(res, 200, {
+        engines: nim.engines().map((e) => ({ name: e.name, model: e.model, label: LABELS[e.name] || e.name })),
+      });
+    }
 
     // GET /api/admin/logs — visor de logs (só administradores).
     // Filtros opcionais: ?level=info|warn|error &category=chat&limit=200

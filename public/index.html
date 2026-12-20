@@ -622,6 +622,7 @@
       <div class="spacer"></div>
       <span id="provBadge" title="" style="font-size:11px;color:var(--muted);white-space:nowrap"></span>
       <button class="btn" id="infoBtn" title="Ver a descrição do personagem">📜</button>
+      <select id="engineSel" class="btn" title="Quem responde (provedor/modelo). Vazio = automático (cascata)."></select>
       <button class="btn" id="ttsBtn" title="Ler respostas em voz alta">🔇</button>
       <button class="btn" id="memBtn" title="O que a personagem lembra">🧠</button>
       <button class="btn" id="ckptBtn" title="Pontos de save da história">💾</button>
@@ -2036,7 +2037,7 @@ async function send(textOverride = null, reuseUserBubble = false, retry = false)
     const res = await fetch(`/api/conversations/${currentConv.id}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: text, retry: retry === true }),
+      body: JSON.stringify({ content: text, retry: retry === true, prefer: engineValue() || undefined }),
       signal: activeAbort.signal,
     });
     if (!checkAuth(res)) return;
@@ -2572,6 +2573,26 @@ async function toggleFavorite(c) {
 }
 
 $('newConvBtn').addEventListener('click', openPickModal);
+// ---------- escolha do provedor/modelo ----------
+// "Auto" (vazio) deixa a cascata decidir; escolher um nome envia `prefer`
+// para o servidor colocar esse provedor no topo da cadeia.
+function engineValue() {
+  const el = $('engineSel');
+  return el ? el.value : '';
+}
+async function loadEngines() {
+  const el = $('engineSel');
+  if (!el) return;
+  let engines = [];
+  try { engines = (await fetch('/api/chat/engines').then((r) => (r.ok ? r.json() : {}))).engines || []; } catch { /* sem rede */ }
+  const saved = localStorage.getItem('trama_engine') || '';
+  el.innerHTML = '<option value="">🎭 Auto (cascata)</option>' +
+    engines.map((e) => `<option value="${e.name}">${e.label} · ${e.model}</option>`).join('');
+  if (saved && engines.some((e) => e.name === saved)) el.value = saved;
+  el.onchange = () => localStorage.setItem('trama_engine', el.value);
+}
+loadEngines();
+
 // O handler PRECISA embrulhar send(): passar o evento como textOverride
 // quebrava o envio no celular (campo não limpava, bolha não aparecia).
 $('sendBtn').addEventListener('click', () => send());
