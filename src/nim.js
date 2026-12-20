@@ -359,21 +359,31 @@ async function withChatFallback(run, messages, opts, bodyFor) {
     const pi = ordered.findIndex((p) => p.name === prefer);
     if (pi > 0) ordered = [ordered[pi], ...ordered.slice(0, pi), ...ordered.slice(pi + 1)];
   }
+  // Tempo por provedor: ajuda a ver exatamente onde o tempo está Indo quando a
+  // resposta demora (ex.: "nvidia 5.0s✗ → cloudflare 1.2s✓").
+  const attempts = [];
+  const fmt = (a) => `${a.name} ${(a.ms / 1000).toFixed(1)}s${a.ok ? '✓' : '✗'}`;
   for (let i = 0; i < ordered.length; i++) {
     const prov = ordered[i];
+    const t0 = Date.now();
     try {
       const out = await run(prov, bodyFor(prov), wrappedOpts);
       clearCooldown(prov.name); // sucesso: o provedor voltou a ficar saudável
+      attempts.push({ name: prov.name, ms: Date.now() - t0, ok: true });
+      log.info('chat', `resposta via ${attempts.map(fmt).join(' → ')}`);
       return out;
     } catch (err) {
+      const ms = Date.now() - t0;
+      attempts.push({ name: prov.name, ms, ok: false });
       if (delivered) throw err; // conteúdo já entregue: não pode trocar de provedor
       failures.push(`${prov.name}: ${err.message}`);
       const next = ordered[i + 1];
       if (next) {
-        log.warn('chat', `${prov.name} falhou — tentando o provedor ${next.name}`, err.message);
+        log.warn('chat', `${prov.name} falhou em ${(ms / 1000).toFixed(1)}s — tentando o provedor ${next.name}`, err.message);
       }
     }
   }
+  log.warn('chat', `nenhum provedor respondeu: ${attempts.map(fmt).join(' → ')}`);
   throw makeError(
     `Nenhum provedor de chat respondeu. Última falha: ${failures[failures.length - 1] || 'desconhecida'}`,
     502, 'todas'
