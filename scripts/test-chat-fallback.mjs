@@ -105,12 +105,14 @@ try {
     let received = '';
     const r1 = await nim.chatStream([{ role: 'user', content: 'oi' }], { onDelta: (p) => (received += p) });
     check('streaming cai no Cloudflare', r1.content === 'CF-STREAM-OK' && received === 'CF-STREAM-OK', `nim=${nimCalls} cf=${cfCalls}`);
+    check('resultado identifica quem respondeu + fallback', r1.provider === 'cloudflare' && r1.fellBack === true,
+        `provider=${r1.provider} fellBack=${r1.fellBack}`);
 
     // 2) NIM 500 no chat não-stream -> Cloudflare assume
     nimMode = '500';
     const nimCallsBefore = nimCalls;
     const r2 = await nim.chat([{ role: 'user', content: 'oi' }]);
-    check('chat não-stream cai no Cloudflare', r2.content === 'CF-OK' && cfCalls > 0);
+    check('chat não-stream cai no Cloudflare', r2.content === 'CF-OK' && cfCalls > 0 && r2.provider === 'cloudflare', `provider=${r2.provider}`);
 
     // 3) NIM OK entrega token e morre no meio -> erro, sem trocar de provedor
     nimMode = 'drop-after-token';
@@ -125,7 +127,8 @@ try {
     // 4) NIM OK -> nemtocava Cloudflare
     nimMode = 'ok';
     const r4 = await nim.chatStream([{ role: 'user', content: 'oi' }]);
-    check('NIM saudável responde direto', r4.content === 'NIM-OK');
+    check('NIM saudável responde direto', r4.content === 'NIM-OK' && r4.provider === 'nvidia' && r4.fellBack === false,
+        `provider=${r4.provider} fellBack=${r4.fellBack}`);
 
     // 5) O fallback recebe TODO o contexto (personagem + histórico + memória),
     //    exatamente o mesmo pacote que ia para a NIM — sem isso ele alucina.

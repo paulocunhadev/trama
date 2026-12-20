@@ -479,6 +479,19 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
     });
     if (!full && result.content) full = result.content;
 
+    // Avisa o cliente quem realmente respondeu este turno: a UI mostra um
+    // toast quando o provedor/modelo troca entre turnos ou quando a cascata
+    // precisou cair no próximo provedor (fallback).
+    if (result.provider && !res.writableEnded) {
+      sse({
+        type: 'provider',
+        provider: result.provider,
+        model: result.providerModel || null,
+        requested: result.requested || null,
+        fell_back: !!result.fellBack,
+      });
+    }
+
     // Polidor condicional: só quando o detector de fragmentação dispara,
     // uma passada de reescrita converte o texto em prosa corrida. A resposta
     // original já foi exibida em streaming; neste caso enviamos um evento

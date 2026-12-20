@@ -326,6 +326,22 @@ function buildChatBody(prov, messages, opts) {
 }
 
 /**
+ * Anexa ao resultado a identidade de quem respondeu: nome do provedor, modelo
+ * usado, se o usuário tinha escolhido um provedor e se a cascata precisou
+ * trocar no caminho. O servidor repassa isso ao cliente, que mostra um toast
+ * quando o provedor/modelo muda entre turnos ou quando houve fallback.
+ */
+function withIdentity(out, prov, body, prefer, fellBack) {
+  return {
+    ...(out && typeof out === 'object' ? out : {}),
+    provider: prov.name,
+    providerModel: (body && body.model) || prov.model,
+    requested: prefer || null,
+    fellBack: !!fellBack,
+  };
+}
+
+/**
  * Executa a operação de chat passando pelos provedores da cadeia.
  * `run(prov, body)` devolve a promessa do provedor específico.
  * Troca de provedor só antes do primeiro token entregue (flag delivered).
@@ -344,9 +360,11 @@ async function withChatFallback(run, messages, opts, bodyFor) {
       // Modelo pedido explicitamente: só na NIM (sem fallback silencioso)
       const only = { name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: opts.model };
       if (!hasKey()) throw makeError('NIM_API_KEY ausente ou inválida.', 500, 'nvidia');
-      return run(only, bodyFor(only), wrappedOpts);
+      const body = bodyFor(only);
+      return withIdentity(await run(only, body, wrappedOpts), only, body, opts.prefer, false);
     }
-    return run(chain[0], bodyFor(chain[0]), wrappedOpts);
+    const body = bodyFor(chain[0]);
+    return withIdentity(await run(chain[0], body, wrappedOpts), chain[0], body, opts.prefer, false);
   }
   const failures = [];
   // Provedores em cooldown vão para o fim: em horário de pico o app escolhe
@@ -367,11 +385,14 @@ async function withChatFallback(run, messages, opts, bodyFor) {
     const prov = ordered[i];
     const t0 = Date.now();
     try {
-      const out = await run(prov, bodyFor(prov), wrappedOpts);
+      const body = bodyFor(prov);
+      const out = await run(prov, body, wrappedOpts);
       clearCooldown(prov.name); // sucesso: o provedor voltou a ficar saudável
       attempts.push({ name: prov.name, ms: Date.now() - t0, ok: true });
       log.info('chat', `resposta via ${attempts.map(fmt).join(' → ')}`);
-      return out;
+      // Identidade de quem respondeu: o servidor repassa ao cliente, que mostra
+      // um toast quando o provedor/modelo muda ou quando houve fallback.
+      return withIdentity(out, prov, body, prefer, attempts.some((a) => !a.ok));
     } catch (err) {
       const ms = Date.now() - t0;
       attempts.push({ name: prov.name, ms, ok: false });

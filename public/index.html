@@ -1915,6 +1915,11 @@ async function consumeStream(res, typing, appendEl = null) {
             $('messages').appendChild(hint);
             smartScroll($('messages'));
           }
+        } else if (obj.type === 'provider') {
+          // O servidor informa quem respondeu este turno: o toast avisa quando
+          // o provedor/modelo troca em relação ao anterior ou quando a cascata
+          // precisou cair no próximo provedor (fallback).
+          handleProviderToast(obj);
         } else if (obj.type === 'done') {
           // Com o id da mensagem salva, liga o botão de revisão manual
           // na bolha da resposta (e na sua bolha, se o servidor a informou).
@@ -2584,11 +2589,35 @@ function engineValue() {
   const el = $('engineSel');
   return el ? el.value : '';
 }
+// Rótulos dos provedores (nome -> exibição), usados pelo toast de troca.
+const engineLabels = {};
+// Toast de troca de provedor/modelo: o servidor manda um evento 'provider' em
+// cada turno com quem realmente respondeu. Avisamos quando (a) o provedor é
+// diferente do turno anterior ou (b) a cascata precisou cair no próximo
+// provedor (o escolhido/primário falhou). Sem troca: silêncio.
+function handleProviderToast(info) {
+  const name = String(info.provider || '');
+  if (!name) return;
+  const label = engineLabels[name] || name;
+  const prev = localStorage.getItem('trama_last_provider') || '';
+  localStorage.setItem('trama_last_provider', name);
+  let model = '';
+  if (info.model) {
+    const m = String(info.model);
+    model = ' (' + (m.length > 48 ? m.slice(0, 47) + '…' : m) + ')';
+  }
+  if (info.fell_back) {
+    toast(`🎭 Resposta via ${label}${model} — o provedor anterior falhou e a cascata trocou.`);
+  } else if (prev && prev !== name) {
+    toast(`🎭 Provedor trocou: esta resposta veio de ${label}${model}`);
+  }
+}
 async function loadEngines() {
   const el = $('engineSel');
   if (!el) return;
   let engines = [];
   try { engines = (await fetch('/api/chat/engines').then((r) => (r.ok ? r.json() : {}))).engines || []; } catch { /* sem rede */ }
+  for (const e of engines) engineLabels[e.name] = e.label || e.name;
   const saved = localStorage.getItem('trama_engine') || '';
   el.innerHTML = '<option value="">🎭 Auto (cascata)</option>' +
     engines.map((e) => `<option value="${e.name}">${e.label} · ${e.model}</option>`).join('');
