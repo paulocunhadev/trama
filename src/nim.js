@@ -29,6 +29,12 @@ if (fs.existsSync(envPath)) {
     const k = t.slice(0, eq).trim();
     let v = t.slice(eq + 1).trim();
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    else {
+      // Ignora comentário na mesma linha ("valor   # comentário"): sem isto,
+      // um número seguido de # vira NaN e a configuração some.
+      const ci = v.search(/\s#/);
+      if (ci >= 0) v = v.slice(0, ci).trim();
+    }
     if (!(k in process.env)) process.env[k] = v; // env real do SO tem prioridade
   }
 }
