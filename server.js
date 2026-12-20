@@ -381,11 +381,14 @@ async function handleChatStream(req, res, convId, user) {
   // Prepara headers SSE + controle de abort (desconexão do cliente)
   const { sse, abort } = openSse(req, res);
 
+  let apiMessages = null;
   try {
     // 1) Monta contexto com memória (persona + fatos + resumo + RAG + janela)
-    const { apiMessages, tokensUsed, userMsgId, droppedPartials } = await memory.buildTurnMessages(
+    const built = await memory.buildTurnMessages(
       convId, character, conv.user_name, userText, abort.signal, user.bio, false, body.retry === true
     );
+    apiMessages = built.apiMessages;
+    const { tokensUsed, userMsgId, droppedPartials } = built;
     // Reenvio que descartou resposta parcial: avisa o cliente para tirar a
     // bolha velha da tela (o banco já não a tem, senão diverge no refresh).
     if (body.retry === true && droppedPartials > 0) sse({ type: 'reset' });
@@ -393,6 +396,23 @@ async function handleChatStream(req, res, convId, user) {
     await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, { user_message_id: userMsgId });
   } catch (err) {
     log.error('chat', `conversa ${convId}: ${err.message}`);
+    // Horário de pico / todos os provedores fora: em vez de mandar a pessoa
+    // reenviar, o turno entra na fila e o servidor tenta sozinho (fila automática).
+    const retryable = [429, 502, 503, 504].includes(err.status) || /Nenhum provedor/i.test(String(err.message || ''));
+    if (apiMessages && retryable && !isAbortError(err)) {
+      const maxId = db.prepare('SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?').get(convId).m || 0;
+      try {
+        db.prepare('INSERT INTO pending_replies (conversation_id, api_messages, attempts, next_attempt_at, created_at, last_error) VALUES (?,?,?,?,?,?)')
+          .run(convId, JSON.stringify(apiMessages), 0, Date.now() + 5000, Date.now(), String(err.message || '').slice(0, 200));
+      } catch (e) {
+        log.error('queue', `não conseguiu enfileirar conversa ${convId}: ${e.message}`);
+      }
+      if (!res.writableEnded) {
+        sse({ type: 'queued', message: 'Os servidores estão lotados. Sua mensagem entrou na fila: vamos tentar de novo automaticamente e avisar quando a resposta sair.', last_message_id: maxId });
+        res.end();
+      }
+      return;
+    }
     if (!res.writableEnded) {
       sse({ type: 'error', message: err.message || 'Erro interno.' });
       res.end();
@@ -522,6 +542,57 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
     clearInterval(keepalive);
   }
 }
+
+// ---------- fila de retentativa automática (horário de pico) ----------
+// Quando todos os provedores falham num turno, handleChatStream enfileira o
+// turno em pending_replies. Este worker pega as linhas vencidas e tenta gerar
+// a resposta de novo (sem streaming) até responder ou esgotar as tentativas.
+const PENDING_MAX_ATTEMPTS = Number(process.env.CHAT_QUEUE_MAX_ATTEMPTS || 10);
+const PENDING_BACKOFF_MS = Number(process.env.CHAT_QUEUE_BACKOFF_MS || 90000);
+
+async function runPendingRow(row) {
+  let messages;
+  try { messages = JSON.parse(row.api_messages); }
+  catch { db.prepare('DELETE FROM pending_replies WHERE id = ?').run(row.id); return; }
+  try {
+    const result = await nim.chat(messages, {
+      temperature: Number(process.env.CHAT_TEMPERATURE || 0.9),
+      maxTokens: Number(process.env.CHAT_MAX_TOKENS || 4096),
+      topP: Number(process.env.CHAT_TOP_P || 0.95),
+    });
+    let text = String((result && result.content) || '').trim();
+    if (!text) throw new Error('resposta vazia');
+    if (polish.ENABLED && polish.needsPolish(text)) {
+      try { const p2 = await polish.polishReply(text); if (p2) text = p2; }
+      catch (e) { log.warn('polish', 'falhou na reescrita da fila, mantendo texto', e.message); }
+    }
+    const id = memory.saveReply(row.conversation_id, text);
+    memory.processReplyMemory(row.conversation_id, id, text).catch(() => {});
+    db.prepare('DELETE FROM pending_replies WHERE id = ?').run(row.id);
+    log.info('queue', `conversa ${row.conversation_id}: retentativa respondeu na ${(row.attempts + 1)}ª tentativa`);
+  } catch (err) {
+    const attempts = row.attempts + 1;
+    if (attempts >= PENDING_MAX_ATTEMPTS) {
+      db.prepare('DELETE FROM pending_replies WHERE id = ?').run(row.id);
+      log.warn('queue', `conversa ${row.conversation_id}: esgotou ${attempts} tentativas (${err.message})`);
+      return;
+    }
+    const next = Date.now() + Math.min(PENDING_BACKOFF_MS * attempts, 300000);
+    db.prepare('UPDATE pending_replies SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?')
+      .run(attempts, next, String(err.message || '').slice(0, 200), row.id);
+  }
+}
+
+async function drainPendingQueue() {
+  const rows = db.prepare('SELECT * FROM pending_replies WHERE next_attempt_at <= ? ORDER BY next_attempt_at').all(Date.now());
+  for (const row of rows) {
+    try { await runPendingRow(row); }
+    catch (e) { log.error('queue', `erro inesperado na fila: ${e.message}`); }
+  }
+}
+// A cada 30s pega as tentativas vencidas; também roda logo após subir.
+setInterval(() => { drainPendingQueue().catch(() => {}); }, 30000);
+setTimeout(() => { drainPendingQueue().catch(() => {}); }, 5000);
 
 // ---------- rotas ----------
 
@@ -896,6 +967,26 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         return handleChatStream(req, res, convId, user);
       }
+    }
+
+    // GET /api/conversations/:id/pending — o cliente consulta se há retentativa
+    // automática em andamento e quando sai resposta nova (last_message_id).
+    const pendM = p.match(/^\/api\/conversations\/(\d+)\/pending$/);
+    if (pendM && req.method === 'GET') {
+      const convId = Number(pendM[1]);
+      const conv = qConv.get(convId);
+      if (!conv) return sendJson(res, 404, { error: 'Conversa não encontrada.' });
+      if (conv.user_id !== null && conv.user_id !== user.id) {
+        return sendJson(res, 403, { error: 'Esta conversa pertence a outra conta.' });
+      }
+      const row = db.prepare('SELECT attempts, next_attempt_at FROM pending_replies WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(convId);
+      const last = db.prepare('SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?').get(convId).m || 0;
+      return sendJson(res, 200, {
+        queued: !!row,
+        attempts: row ? row.attempts : 0,
+        next_attempt_at: row ? row.next_attempt_at : null,
+        last_message_id: last,
+      });
     }
 
     // POST /api/conversations/:id/regenerate — apaga a última resposta e gera outra.

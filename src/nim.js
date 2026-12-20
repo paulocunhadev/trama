@@ -52,6 +52,29 @@ const DEFAULT_MAX_TOKENS = Number(process.env.CHAT_MAX_TOKENS || 4096);
 const FALLBACK_ENABLED = !['0', 'false', 'off'].includes(String(process.env.CHAT_FALLBACK || 'on').toLowerCase());
 const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 15000);
 
+// Cooldown por provedor: depois de 429/5xx/timeout, o provedor sai da cadeia
+// por alguns minutos em vez de queimar o relógio de primeiro token a cada
+// turno — é o que salva o app nos horários de pico (ex.: almoço 11h–13h).
+// Desligue com CHAT_PROVIDER_COOLDOWN_MS=0.
+const PROVIDER_COOLDOWN_MS = Number(process.env.CHAT_PROVIDER_COOLDOWN_MS || 300000);
+const providerCooldown = new Map(); // nome -> timestamp (ms) até quando ignora
+
+function inCooldown(name) {
+  const until = providerCooldown.get(name);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    providerCooldown.delete(name);
+    return false;
+  }
+  return true;
+}
+function coolProvider(name) {
+  if (name && name !== 'todas' && PROVIDER_COOLDOWN_MS > 0) providerCooldown.set(name, Date.now() + PROVIDER_COOLDOWN_MS);
+}
+function clearCooldown(name) {
+  providerCooldown.delete(name);
+}
+
 function hasKey() {
   return API_KEY.startsWith('nvapi-') && API_KEY.length > 20;
 }
@@ -111,6 +134,26 @@ function buildChatChain() {
       model: String(process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash').trim(),
     });
   }
+  // Mistral La Plateforme (tier gratuito) — mais uma fonte viva na hora do pico
+  const mistKey = String(process.env.MISTRAL_API_KEY || '').trim();
+  if (mistKey) {
+    chain.push({
+      name: 'mistral',
+      baseUrl: (process.env.MISTRAL_BASE || 'https://api.mistral.ai/v1').replace(/\/+$/, ''),
+      apiKey: mistKey,
+      model: String(process.env.MISTRAL_MODEL || 'mistral-small-latest').trim(),
+    });
+  }
+  // HuggingFace Inference (router OpenAI-compatível) — cota gratuita
+  const hfKey = String(process.env.HF_API_KEY || process.env.HUGGINGFACE_API_KEY || '').trim();
+  if (hfKey) {
+    chain.push({
+      name: 'huggingface',
+      baseUrl: (process.env.HF_BASE || 'https://router.huggingface.co/v1').replace(/\/+$/, ''),
+      apiKey: hfKey,
+      model: String(process.env.HF_MODEL || 'meta-llama/Llama-3.3-70B-Instruct').trim(),
+    });
+  }
   return chain;
 }
 
@@ -150,6 +193,11 @@ async function providerRequest(prov, pathname, body, opts = {}) {
   if (prov.name === 'openrouter') {
     headers['X-Title'] = 'Trama'; // identificação exigida/amigável do OpenRouter
   }
+  // Em falhas de chat por limite/timeout/5xx, coloca o provedor em cooldown
+  // (embeddings não esfriam a cadeia de chat).
+  const cool = () => {
+    if (pathname.endsWith('/chat/completions')) coolProvider(prov.name);
+  };
 
   for (let attempt = 0; ; attempt++) {
     if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499, prov.name);
@@ -173,7 +221,8 @@ async function providerRequest(prov, pathname, body, opts = {}) {
     } catch (err) {
       clearTimeout(timer);
       if (firstTokenTimer) { clearTimeout(firstTokenTimer); firstTokenTimer = null; }
-      if (err.name === 'AbortError') throw makeError(`Tempo esgotado ou conexão cancelada com ${prov.name}.`, 504, prov.name);
+      if (err.name === 'AbortError') { cool(); throw makeError(`Tempo esgotado ou conexão cancelada com ${prov.name}.`, 504, prov.name); }
+      cool();
       throw makeError(`Falha de conexão com ${prov.name}: ${err.message}`, 502, prov.name);
     }
 
@@ -195,7 +244,8 @@ async function providerRequest(prov, pathname, body, opts = {}) {
 
     clearTimeout(timer);
     if (res.status === 401) throw makeError(`Chave do provedor ${prov.name} rejeitada (401).`, 500, prov.name);
-    if (res.status === 429) throw makeError(`Limite de requisições do provedor ${prov.name} atingido (429).`, 429, prov.name);
+    if (res.status === 429) { cool(); throw makeError(`Limite de requisições do provedor ${prov.name} atingido (429).`, 429, prov.name); }
+    if (RETRYABLE.has(res.status) || res.status >= 500) cool();
     throw makeError(`${prov.name} respondeu ${res.status}${detail ? ': ' + detail : ''}`, 502, prov.name);
   }
 
@@ -248,8 +298,10 @@ async function providerRequest(prov, pathname, body, opts = {}) {
   } catch (err) {
     // Abort do tempo de primeiro token -> erro distinguível (não era o usuário)
     if (err.name === 'AbortError' && FIRST_TOKEN_TIMEOUT_MS > 0 && (!signal || !signal.aborted)) {
+      cool();
       throw makeError(`${prov.name} não entregou nenhum token em ${Math.round(FIRST_TOKEN_TIMEOUT_MS / 1000)}s.`, 504, prov.name);
     }
+    if (!signal || !signal.aborted) cool(); // falha de rede/5xx, não foi o usuário
     throw makeError(`Erro no stream do provedor ${prov.name}: ${err.message}`, 502, prov.name);
   } finally {
     clearTimeout(timer);
@@ -294,14 +346,19 @@ async function withChatFallback(run, messages, opts, bodyFor) {
     return run(chain[0], bodyFor(chain[0]), wrappedOpts);
   }
   const failures = [];
-  for (let i = 0; i < chain.length; i++) {
-    const prov = chain[i];
+  // Provedores em cooldown vão para o fim: em horário de pico o app escolhe
+  // primeiro quem está vivo, em vez de queimar o relógio com quem está lotado.
+  const ordered = [...chain.filter((p) => !inCooldown(p.name)), ...chain.filter((p) => inCooldown(p.name))];
+  for (let i = 0; i < ordered.length; i++) {
+    const prov = ordered[i];
     try {
-      return await run(prov, bodyFor(prov), wrappedOpts);
+      const out = await run(prov, bodyFor(prov), wrappedOpts);
+      clearCooldown(prov.name); // sucesso: o provedor voltou a ficar saudável
+      return out;
     } catch (err) {
       if (delivered) throw err; // conteúdo já entregue: não pode trocar de provedor
       failures.push(`${prov.name}: ${err.message}`);
-      const next = chain[i + 1];
+      const next = ordered[i + 1];
       if (next) {
         log.warn('chat', `${prov.name} falhou — tentando o provedor ${next.name}`, err.message);
       }

@@ -1941,6 +1941,17 @@ async function consumeStream(res, typing, appendEl = null) {
             $('messages').appendChild(warn);
             smartScroll($('messages'));
           }
+        } else if (obj.type === 'queued') {
+          // Horário de pico: o servidor enfileirou o turno e vai tentar de
+          // novo sozinho. Mostra o aviso e liga o polling até a resposta sair.
+          stopTyping(typing);
+          const div = document.createElement('div');
+          div.className = 'typing';
+          div.textContent = '🕐 ' + (obj.message || 'Servidores lotados: sua mensagem entrou na fila de retentativa automática.');
+          $('messages').appendChild(div);
+          smartScroll($('messages'));
+          if (currentConv) startReplyPolling(currentConv.id, obj.last_message_id || 0);
+          return null;
         } else if (obj.type === 'error') {
           throw new Error(obj.message);
         }
@@ -2016,6 +2027,7 @@ async function send(textOverride = null, reuseUserBubble = false, retry = false)
   lastSentText = text;
   askNotifOnce(); // pede permissão de notificação na primeira mensagem
 
+  stopReplyPolling(currentConv && currentConv.id); // novo turno manual cancela o polling da fila
   setStreamingUI(true);
   const typing = startTyping(narratorLabel());
 
@@ -2092,9 +2104,47 @@ function notifyReplyReady(el) {
   } catch { /* alguns navegadores exigem service worker */ }
 }
 
+// ---------- polling da retentativa automática ----------
+// Depois de um evento "queued", o servidor tenta gerar a resposta sozinho.
+// Não há canal push sem chaves de Web Push, então o cliente consulta a cada
+// 20s se saiu resposta nova (id maior que o do marco) ou se a fila terminou.
+const replyPolls = new Map(); // convId -> interval
+function stopReplyPolling(convId) {
+  const iv = replyPolls.get(convId);
+  if (iv) { clearInterval(iv); replyPolls.delete(convId); }
+}
+function startReplyPolling(convId, sinceId) {
+  stopReplyPolling(convId);
+  let tries = 0;
+  const iv = setInterval(async () => {
+    tries++;
+    if (tries > 100) { stopReplyPolling(convId); return; } // ~33 min: desiste
+    try {
+      const r = await fetch(`/api/conversations/${convId}/pending`);
+      if (!r.ok) return; // rede instável: segue tentando no próximo tique
+      const j = await r.json();
+      if (j.last_message_id > sinceId) {
+        stopReplyPolling(convId);
+        toast('A resposta saiu! 🎬');
+        if (currentConv && currentConv.id === convId) await openConversation(currentConv);
+        if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try { new Notification(`Trama — ${currentChar ? currentChar.name : 'personagem'} respondeu`, { body: 'Sua resposta saiu.', icon: '/icon-512.jpg' }); } catch { /* sem SW */ }
+        }
+        return;
+      }
+      if (!j.queued) {
+        stopReplyPolling(convId);
+        toast('Os servidores continuaram lotados e a retentativa automática parou. Tente reenviar mais tarde.');
+      }
+    } catch { /* erro de rede: tenta de novo no próximo tique */ }
+  }, 20000);
+  replyPolls.set(convId, iv);
+}
+
 // "Regerar": apaga a última resposta no servidor e gera outra em streaming.
 async function regenerate() {
   if (streaming || !currentConv) return;
+  stopReplyPolling(currentConv && currentConv.id); // novo turno manual cancela o polling da fila
   setStreamingUI(true);
   const typing = startTyping(narratorLabel());
   // Tira a última bolha da tela; o servidor também apaga a mensagem no banco.
@@ -2149,6 +2199,7 @@ async function continueLast() {
   // O corpo da bolha é o filho que não é o cabeçalho (.who).
   const appendEl = lastDiv ? [...lastDiv.children].find((n) => !n.classList.contains('who')) : null;
   if (!appendEl) return;
+  stopReplyPolling(currentConv && currentConv.id); // novo turno manual cancela o polling da fila
   setStreamingUI(true);
   const typing = startTyping(narratorLabel());
 
@@ -2220,6 +2271,7 @@ window.addEventListener('resize', positionJumpBtn);
 async function refromFrom(msgId) {
   if (streaming || !currentConv) return;
   if (!confirm('Apagar as mensagens seguintes e refazer a história a partir daqui?')) return;
+  stopReplyPolling(currentConv && currentConv.id); // novo turno manual cancela o polling da fila
   setStreamingUI(true);
   const box = $('messages');
   const anchor = box.querySelector(`.msg.user[data-msgId="${msgId}"]`);

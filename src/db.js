@@ -118,6 +118,21 @@ CREATE TABLE IF NOT EXISTS conversation_cast (
   PRIMARY KEY (conversation_id, character_id)
 );
 CREATE INDEX IF NOT EXISTS idx_cast_conv ON conversation_cast(conversation_id);
+
+-- Fila de retentativa automática: quando todos os provedores falham num
+-- horário de pico, o turno entra aqui e o servidor tenta de novo sozinho
+-- (com a mensagem de contexto já montada) até responder ou esgotar as
+-- tentativas. next_attempt_at guarda a hora da próxima tentativa (epoch ms).
+CREATE TABLE IF NOT EXISTS pending_replies (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id   INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  api_messages      TEXT NOT NULL,
+  attempts          INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at   INTEGER NOT NULL,
+  created_at        INTEGER NOT NULL,
+  last_error        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_pending_next ON pending_replies(next_attempt_at);
 `);
 
 // ---------- Migração: colunas genre/era (bancos criados antes do Trama) ----------
