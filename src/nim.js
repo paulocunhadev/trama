@@ -43,8 +43,11 @@ const BASE_URL = (process.env.NIM_BASE_URL || 'https://integrate.api.nvidia.com/
 const API_KEY = process.env.NIM_API_KEY || '';
 const CHAT_MODEL = process.env.CHAT_MODEL || 'nvidia/nemotron-3-ultra-550b-a55b';
 const EMBED_MODEL = process.env.EMBED_MODEL || 'nvidia/nemotron-3.5-embed-1b';
-const REQUEST_TIMEOUT_MS = Number(process.env.NIM_TIMEOUT_MS || 120000);
+const REQUEST_TIMEOUT_MS = Number(process.env.NIM_TIMEOUT_MS || 60000);
 const RETRY_WAIT_MS = Number(process.env.CHAT_RETRY_WAIT_MS || 8000);
+// Embeddings (RAG): timeout próprio e curto — um embed preso não pode segurar
+// o turno por 60s. Se estourar, o RAG degrada e a conversa segue sem memórias.
+const EMBED_TIMEOUT_MS = Number(process.env.EMBED_TIMEOUT_MS || 15000);
 
 // Modelos híbridos "pensam" antes de responder: os reasoning_tokens comem a cota
 // de max_tokens e podem cortar a resposta no meio. Desligado por padrão;
@@ -57,6 +60,10 @@ const DEFAULT_MAX_TOKENS = Number(process.env.CHAT_MAX_TOKENS || 4096);
 // próximo (25s por padrão) — nada de esperar 3 minutos por quem está fora.
 const FALLBACK_ENABLED = !['0', 'false', 'off'].includes(String(process.env.CHAT_FALLBACK || 'on').toLowerCase());
 const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS || 5000);
+// Timeout de primeiro token dedicado ao provedor LOCAL (Unsloth/Ollama no
+// próprio servidor): o load frio de um modelo pode levar dezenas de segundos,
+// então o relógio curto de nuvem não vale para ele.
+const FIRST_TOKEN_TIMEOUT_LOCAL_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_LOCAL_MS || FIRST_TOKEN_TIMEOUT_MS);
 
 // Cooldown por provedor: depois de 429/5xx/timeout, o provedor sai da cadeia
 // por alguns minutos em vez de queimar o relógio de primeiro token a cada
@@ -178,7 +185,8 @@ function engines() {
  *    FIRST_TOKEN_TIMEOUT_MS, desiste e deixa o chamador tentar o próximo.
  */
 async function providerRequest(prov, pathname, body, opts = {}) {
-  const { stream = false, onDelta, signal } = opts;
+  const { stream = false, onDelta, signal, timeoutMs } = opts;
+  const ftTimeoutMs = prov.name === 'local' ? FIRST_TOKEN_TIMEOUT_LOCAL_MS : FIRST_TOKEN_TIMEOUT_MS;
   const chain = buildChatChain();
   const hasFallback = FALLBACK_ENABLED && chain.length > 1;
   const RETRYABLE = new Set([429, 502, 503, 504]);
@@ -205,12 +213,12 @@ async function providerRequest(prov, pathname, body, opts = {}) {
   for (let attempt = 0; ; attempt++) {
     if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499, prov.name);
     ctrl = new AbortController();
-    timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    timer = setTimeout(() => ctrl.abort(), timeoutMs || REQUEST_TIMEOUT_MS);
     // No stream, o relógio de primeiro token vale desde o INÍCIO da conexão:
     // se o provedor travar antes de mandar cabeçalhos, o cascata já avança.
     if (firstTokenTimer) { clearTimeout(firstTokenTimer); firstTokenTimer = null; }
-    if (stream && FIRST_TOKEN_TIMEOUT_MS > 0) {
-      firstTokenTimer = setTimeout(() => ctrl.abort(), FIRST_TOKEN_TIMEOUT_MS);
+    if (stream && ftTimeoutMs > 0) {
+      firstTokenTimer = setTimeout(() => ctrl.abort(), ftTimeoutMs);
     }
     if (signal) signal.addEventListener('abort', () => ctrl.abort(), { once: true });
 
@@ -300,9 +308,9 @@ async function providerRequest(prov, pathname, body, opts = {}) {
     return { content: full, usage, finish };
   } catch (err) {
     // Abort do tempo de primeiro token -> erro distinguível (não era o usuário)
-    if (err.name === 'AbortError' && FIRST_TOKEN_TIMEOUT_MS > 0 && (!signal || !signal.aborted)) {
+    if (err.name === 'AbortError' && ftTimeoutMs > 0 && (!signal || !signal.aborted)) {
       cool();
-      throw makeError(`${prov.name} não entregou nenhum token em ${Math.round(FIRST_TOKEN_TIMEOUT_MS / 1000)}s.`, 504, prov.name);
+      throw makeError(`${prov.name} não entregou nenhum token em ${Math.round(ftTimeoutMs / 1000)}s.`, 504, prov.name);
     }
     if (!signal || !signal.aborted) cool(); // falha de rede/5xx, não foi o usuário
     throw makeError(`Erro no stream do provedor ${prov.name}: ${err.message}`, 502, prov.name);
@@ -448,10 +456,18 @@ async function chatStream(messages, opts = {}) {
  *  Modelos assimétricos da NIM exigem input_type.
  *  SEM fallback: trocar de modelo de embedding mudaria o espaço vetorial. */
 async function embed(texts, opts = {}) {
-  const body = { model: EMBED_MODEL, input: texts };
+  // LOCAL_EMBED_MODEL fixa o provedor local (Studio) para embeddings; sem ele,
+  // usa a NIM. Timeout próprio (EMBED_TIMEOUT_MS): um embed preso nunca segura
+  // o turno — o RAG degrada e a conversa segue sem memórias recuperadas.
+  const localEmbedModel = String(process.env.LOCAL_EMBED_MODEL || '').trim();
+  const localEmbedBase = String(process.env.LOCAL_EMBED_BASE_URL || process.env.LOCAL_BASE_URL || '').trim().replace(/\/+$/, '');
+  const useLocal = Boolean(localEmbedModel) && Boolean(localEmbedBase);
+  const body = { model: useLocal ? localEmbedModel : EMBED_MODEL, input: texts };
   if (opts.inputType) body.input_type = opts.inputType;
-  const prov = { name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: EMBED_MODEL };
-  const j = await providerRequest(prov, '/embeddings', body, { signal: opts.signal });
+  const prov = useLocal
+    ? { name: 'local', baseUrl: localEmbedBase, apiKey: String(process.env.LOCAL_EMBED_API_KEY || process.env.LOCAL_API_KEY || 'ollama').trim() || 'ollama', model: localEmbedModel }
+    : { name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: EMBED_MODEL };
+  const j = await providerRequest(prov, '/embeddings', body, { signal: opts.signal, timeoutMs: EMBED_TIMEOUT_MS });
   const data = (j.data || []).slice().sort((a, b) => (a.index || 0) - (b.index || 0));
   return data.map((d) => d.embedding);
 }
