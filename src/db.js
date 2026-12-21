@@ -186,6 +186,13 @@ if (!convCols2.includes('title')) db.exec("ALTER TABLE conversations ADD COLUMN 
 const convCols3 = db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name);
 if (!convCols3.includes('points_upto_id')) db.exec('ALTER TABLE conversations ADD COLUMN points_upto_id INTEGER NOT NULL DEFAULT 0');
 
+// ---------- Migração: modelo/velocidade na bolha de resposta ----------
+// model = provedor/modelo que respondeu; tps = tokens/segundo de geração.
+// Colunas aditivas: mensagens antigas ficam com os padrões.
+const msgCols = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+if (!msgCols.includes('model')) db.exec("ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+if (!msgCols.includes('tps')) db.exec('ALTER TABLE messages ADD COLUMN tps REAL NOT NULL DEFAULT 0');
+
 // Sessões expiradas não precisam sobreviver ao reinício
 db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
 

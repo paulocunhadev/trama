@@ -1644,7 +1644,12 @@ function renderMessages(messages, conv) {
     }
     return;
   }
-  for (const m of messages) addBubble(m.role, m.content, conv, m.id, m.created_at);
+  for (const m of messages) {
+    const meta = m.role === 'assistant' && (m.model || m.tps)
+      ? [m.model, m.tps ? m.tps + ' tok/s' : ''].filter(Boolean).join(' · ')
+      : '';
+    addBubble(m.role, m.content, conv, m.id, m.created_at, meta);
+  }
   refreshMsgActions();
   box.scrollTop = box.scrollHeight;
 }
@@ -1704,7 +1709,7 @@ function bodyHtml(raw, isAssistant) {
     .replace(/\n/g, '<br>');
 }
 
-function addBubble(role, content, conv, msgId, createdAt) {
+function addBubble(role, content, conv, msgId, createdAt, meta) {
   const div = document.createElement('div');
   div.className = 'msg ' + role;
   const who = document.createElement('div');
@@ -1713,6 +1718,8 @@ function addBubble(role, content, conv, msgId, createdAt) {
     ? ((conv && conv.user_name) || (me && me.username) || 'Você')
     : (currentChar ? currentChar.name : 'Personagem');
   who.textContent = createdAt ? `${whoName} · ${fmtTime(createdAt)}` : whoName;
+  // Ao lado do nome, o modelo que respondeu e a velocidade de geração.
+  if (role === 'assistant' && meta) who.textContent += ' · ' + meta;
   div.appendChild(who);
   const body = document.createElement('div');
   body.dataset.raw = content;
@@ -1933,6 +1940,12 @@ async function consumeStream(res, typing, appendEl = null) {
           // Com o id da mensagem salva, liga o botão de revisão manual
           // na bolha da resposta (e na sua bolha, se o servidor a informou).
           if (obj.message_id && contentEl) enableEdit(contentEl, obj.message_id);
+          // Ao lado do nome: modelo que respondeu + tok/s de geração.
+          if (contentEl) {
+            const meta = [obj.model, obj.tps ? obj.tps + ' tok/s' : ''].filter(Boolean).join(' · ');
+            const whoEl = contentEl.parentElement && contentEl.parentElement.querySelector('.who');
+            if (meta && whoEl && !whoEl.dataset.tps) { whoEl.dataset.tps = '1'; whoEl.textContent += ' · ' + meta; }
+          }
           applyChatBg(currentChar); // o humor da cena mudou: atualiza o tom do fundo
           if (obj.user_message_id) {
             const users = $('messages').querySelectorAll('.msg.user');

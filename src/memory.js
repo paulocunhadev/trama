@@ -260,9 +260,9 @@ async function buildTurnMessages(conversationId, character, userName, userText, 
 }
 
 /** Salva a resposta do personagem no banco (síncrono e rápido). Retorna o id da mensagem. */
-function saveReply(conversationId, assistantText) {
-  const info = db.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
-    .run(conversationId, 'assistant', assistantText);
+function saveReply(conversationId, assistantText, meta = {}) {
+  const info = db.prepare('INSERT INTO messages (conversation_id, role, content, model, tps) VALUES (?, ?, ?, ?, ?)')
+    .run(conversationId, 'assistant', assistantText, String(meta.model || ''), Number(meta.tps) || 0);
   db.prepare("UPDATE conversations SET updated_at = datetime('now') WHERE id = ?").run(conversationId);
   return Number(info.lastInsertRowid);
 }

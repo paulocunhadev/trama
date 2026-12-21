@@ -338,7 +338,7 @@ const qConv = db.prepare('SELECT * FROM conversations WHERE id = ?');
 const qCastConv = db.prepare(
   'SELECT c.* FROM conversation_cast k JOIN characters c ON c.id = k.character_id WHERE k.conversation_id = ? ORDER BY (c.id = ?) DESC, k.rowid'
 );
-const qMessages = db.prepare('SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id');
+const qMessages = db.prepare('SELECT id, role, content, created_at, model, tps FROM messages WHERE conversation_id = ? ORDER BY id');
 const qUserByName = db.prepare('SELECT * FROM users WHERE username = ?');
 const qUserCount = db.prepare('SELECT COUNT(*) AS n FROM users');
 const insUser = db.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)");
@@ -458,6 +458,7 @@ function isAbortError(err) {
  */
 async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, doneMeta = {}, append = null, prefer = null) {
   let full = '';
+  let firstDeltaAt = 0; // para medir tok/s de geração (do 1º token ao fim)
   // Keep-alive da conexão SSE: um comentário a cada 15s evita que proxies
   // reversos (nginx etc.) ou redes instáveis fechem a conexão durante
   // silêncios longos (ex.: modelo "pensando" antes do primeiro token).
@@ -473,11 +474,19 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
       signal: abort.signal,
       prefer: prefer || undefined,
       onDelta: (piece) => {
+        if (!firstDeltaAt) firstDeltaAt = Date.now();
         full += piece;
         if (!res.writableEnded) sse({ type: 'token', text: piece });
       },
     });
     if (!full && result.content) full = result.content;
+
+    // Identidade de quem respondeu + velocidade de geração, para a bolha
+    // mostrar "modelo · tok/s" ao lado do nome do personagem.
+    const replyModel = result.providerModel || null;
+    const compTok = (result.usage && (result.usage.completion_tokens || result.usage.output_tokens)) || 0;
+    const genSec = firstDeltaAt ? (Date.now() - firstDeltaAt) / 1000 : 0;
+    const tps = genSec > 0 && compTok > 0 ? Math.round((compTok / genSec) * 10) / 10 : 0;
 
     // Avisa o cliente quem realmente respondeu este turno: a UI mostra um
     // toast quando o provedor/modelo troca entre turnos ou quando a cascata
@@ -519,10 +528,10 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
     // fim da mensagem existente em vez de criar uma nova.
     let assistantMsgId;
     if (append) {
-      db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(finalText, append.id);
+      db.prepare('UPDATE messages SET content = ?, model = ?, tps = ? WHERE id = ?').run(finalText, replyModel || '', tps, append.id);
       assistantMsgId = append.id;
     } else {
-      assistantMsgId = memory.saveReply(convId, finalText);
+      assistantMsgId = memory.saveReply(convId, finalText, { model: replyModel, tps });
     }
     if (!res.writableEnded) {
       sse({
@@ -531,6 +540,8 @@ async function streamReply(res, sse, abort, convId, apiMessages, tokensUsed, don
         tokens: (result.usage && result.usage.total_tokens) || null,
         context_tokens: tokensUsed,
         message_id: assistantMsgId,
+        model: replyModel,
+        tps: tps || null,
         ...doneMeta,
       });
       res.end();
