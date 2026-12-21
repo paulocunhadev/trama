@@ -2634,6 +2634,11 @@ async function loadEngines() {
   el.onchange = () => localStorage.setItem('trama_engine', el.value);
 }
 loadEngines();
+// Se o seletor carregou sem opções (página aberta durante um restart do
+// servidor), recarrega quando o usuário toca nele em vez de exigir F5.
+$('engineSel').addEventListener('focus', () => {
+  if ($('engineSel').options.length <= 1) loadEngines();
+});
 
 // O handler PRECISA embrulhar send(): passar o evento como textOverride
 // quebrava o envio no celular (campo não limpava, bolha não aparecia).
