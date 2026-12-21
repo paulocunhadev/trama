@@ -64,6 +64,10 @@ const FIRST_TOKEN_TIMEOUT_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_MS ||
 // próprio servidor): o load frio de um modelo pode levar dezenas de segundos,
 // então o relógio curto de nuvem não vale para ele.
 const FIRST_TOKEN_TIMEOUT_LOCAL_MS = Number(process.env.CHAT_FIRST_TOKEN_TIMEOUT_LOCAL_MS || FIRST_TOKEN_TIMEOUT_MS);
+// Request TOTAL dedicado ao LOCAL: com prompts longos o prefill na CPU leva
+// dezenas de segundos e o timer global de 60s cortava a resposta no meio do
+// stream. Local é o último recurso; esperar mais por ele é aceitável.
+const LOCAL_REQUEST_TIMEOUT_MS = Number(process.env.LOCAL_REQUEST_TIMEOUT_MS || 240000);
 
 // Cooldown por provedor: depois de 429/5xx/timeout, o provedor sai da cadeia
 // por alguns minutos em vez de queimar o relógio de primeiro token a cada
@@ -213,7 +217,7 @@ async function providerRequest(prov, pathname, body, opts = {}) {
   for (let attempt = 0; ; attempt++) {
     if (signal && signal.aborted) throw makeError('Conexão cancelada.', 499, prov.name);
     ctrl = new AbortController();
-    timer = setTimeout(() => ctrl.abort(), timeoutMs || REQUEST_TIMEOUT_MS);
+    timer = setTimeout(() => ctrl.abort(), timeoutMs || (prov.name === 'local' ? LOCAL_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS));
     // No stream, o relógio de primeiro token vale desde o INÍCIO da conexão:
     // se o provedor travar antes de mandar cabeçalhos, o cascata já avança.
     if (firstTokenTimer) { clearTimeout(firstTokenTimer); firstTokenTimer = null; }
