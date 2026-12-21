@@ -503,7 +503,16 @@
     .storyGrid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
     .cardActions { display: flex; background: rgba(13,17,23,.6); border-radius: 8px; padding: 2px; }
     .pageHead, #storiesList { padding-left: 10px; padding-right: 10px; }
-    #chatHeader { padding: 10px 12px; }
+    #chatHeader {
+      padding: 10px 12px;
+      flex-wrap: nowrap;
+      overflow-x: auto;               /* no celular a barra rola na horizontal — nada de botão cortado */
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    #chatHeader::-webkit-scrollbar { display: none; }
+    #chatHeader .hdrText { flex: none; max-width: 34vw; }   /* título da cena continua visível */
+    #chatHeader #engineSel { max-width: 42vw; }             /* seletor de provedor não domina a barra */
     #messages { padding: 14px 12px; }
     .msg { max-width: 88%; }
     #inputBar {
