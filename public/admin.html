@@ -102,6 +102,22 @@
       </table>
     </div>
   </div>
+  <div id="convs" style="margin-bottom:16px">
+    <div class="card" style="padding:14px 16px">
+      <h2 style="font-size:14px;margin-bottom:8px">💬 Conversas dos usuários</h2>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+        <input id="convFilter" placeholder="filtrar por nome de usuário…" autocomplete="off"
+          style="background:var(--bg3);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-size:13px;min-width:220px">
+        <button id="convBtn">🔎 Ver conversas</button>
+        <span class="meta" id="convCount"></span>
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>Usuário</th><th>Personagem</th><th>Mensagens</th><th>Tokens</th><th>Atualizada</th></tr></thead>
+        <tbody id="convRows"></tbody>
+      </table>
+      <div id="convDetail" style="margin-top:12px"></div>
+    </div>
+  </div>
   <div class="card">
     <table>
       <thead><tr><th>Quando</th><th>Nível</th><th>Categoria</th><th>Mensagem</th></tr></thead>
@@ -195,6 +211,52 @@ async function loadUsage() {
   } catch { /* uso é acessório; o resto da página segue */ }
 }
 
+// ---------- conversas dos usuários (filtro por nome) ----------
+async function loadConvs() {
+  const params = new URLSearchParams();
+  const q = $('convFilter').value.trim();
+  if (q) params.set('user', q);
+  const r = await fetch('/api/admin/conversations?' + params.toString());
+  if (!r.ok) return;
+  const j = await r.json();
+  const rows = j.conversations || [];
+  $('convCount').textContent = rows.length + ' conversa(s)';
+  $('convDetail').innerHTML = '';
+  $('convRows').innerHTML = rows.map((c) => {
+    const who = c.display_name ? `${esc(c.display_name)} (${esc(c.username || '?')})` : esc(c.username || c.user_name || '?');
+    return `<tr data-cid="${c.id}" style="cursor:pointer">
+      <td>${c.id}</td><td>${who}</td><td>${esc(c.char_name || '—')}</td>
+      <td>${c.msgs}</td><td>${Number(c.tokens_used || 0).toLocaleString('pt-BR')}</td>
+      <td class="ts">${esc(String(c.updated_at || '').slice(0, 16))}</td>
+    </tr>`;
+  }).join('');
+  for (const tr of $('convRows').querySelectorAll('tr[data-cid]')) {
+    tr.addEventListener('click', () => openConv(Number(tr.dataset.cid)));
+  }
+}
+
+async function openConv(cid) {
+  const r = await fetch('/api/admin/conversations/' + cid + '/messages');
+  if (!r.ok) return;
+  const j = await r.json();
+  const msgs = j.messages || [];
+  $('convDetail').innerHTML = '<div class="card" style="padding:12px 14px;max-height:420px;overflow:auto">' +
+    '<h2 style="font-size:13px;margin-bottom:8px">Conversa #' + cid + ' (' + msgs.length + ' mensagens)</h2>' +
+    msgs.map((m) => `<div style="margin-bottom:10px">
+      <div class="meta">${m.role === 'user' ? '👤 usuário' : '🎭 personagem'} · ${esc(String(m.created_at || '').slice(0, 16))}</div>
+      <div style="white-space:pre-wrap;font-size:13px">${esc(m.content)}</div>
+    </div>`).join('') + '</div>';
+  $('convDetail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+let convDebounce = null;
+$('convFilter').addEventListener('input', () => {
+  clearTimeout(convDebounce);
+  convDebounce = setTimeout(loadConvs, 300);
+});
+$('convFilter').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadConvs(); });
+$('convBtn').addEventListener('click', loadConvs);
+
 $('refreshBtn').addEventListener('click', loadLogs);
 $('fLevel').addEventListener('change', loadLogs);
 $('fCat').addEventListener('change', loadLogs);
@@ -206,7 +268,7 @@ $('auto').addEventListener('change', (ev) => setAuto(ev.target.checked));
   if (me.status === 401) return showDenied('Faça login no app primeiro.');
   const u = await me.json().catch(() => null);
   if (!u || u.role !== 'admin') return showDenied('Esta página é só do administrador.');
-  await Promise.all([loadLogs(), loadUsage()]);
+  await Promise.all([loadLogs(), loadUsage(), loadConvs()]);
 })();
 </script>
 </body>

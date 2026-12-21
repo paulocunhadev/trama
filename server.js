@@ -815,6 +815,39 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // GET /api/admin/conversations — conversas dos usuários (só admin).
+    // Filtro opcional ?user=<nome> casa com username, display_name ou o nome
+    // usado na conversa. Somente leitura: o admin não edita aqui.
+    if (p === '/api/admin/conversations' && req.method === 'GET') {
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem ver as conversas.' });
+      const q = (url.searchParams.get('user') || '').trim().toLowerCase();
+      const rows = db.prepare(`
+        SELECT c.id, c.user_name, c.tokens_used, c.updated_at,
+               ch.name AS char_name,
+               u.username, u.display_name,
+               (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS msgs
+        FROM conversations c
+        LEFT JOIN characters ch ON ch.id = c.character_id
+        LEFT JOIN users u ON u.id = c.user_id
+        ORDER BY c.updated_at DESC, c.id DESC
+        LIMIT 500
+      `).all();
+      const filtered = q ? rows.filter((r) =>
+        String(r.username || '').toLowerCase().includes(q) ||
+        String(r.display_name || '').toLowerCase().includes(q) ||
+        String(r.user_name || '').toLowerCase().includes(q)) : rows;
+      return sendJson(res, 200, { conversations: filtered });
+    }
+
+    // GET /api/admin/conversations/:id/messages — mensagens p/ leitura (só admin).
+    const admMsgM = p.match(/^\/api\/admin\/conversations\/(\d+)\/messages$/);
+    if (admMsgM && req.method === 'GET') {
+      if (!isAdmin) return sendJson(res, 403, { error: 'Somente administradores podem ver as mensagens.' });
+      const msgs = db.prepare('SELECT id, role, content, created_at FROM messages WHERE conversation_id = ? ORDER BY id')
+        .all(Number(admMsgM[1]));
+      return sendJson(res, 200, { messages: msgs });
+    }
+
     // PUT /api/profile — customiza o perfil: nome de personagem (como a
     // personagem te chama) e bio (quem você interpreta na história).
     if (p === '/api/profile' && req.method === 'PUT') {
