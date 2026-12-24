@@ -324,10 +324,41 @@ async function providerRequest(prov, pathname, body, opts = {}) {
   }
 }
 
+/**
+ * Normaliza o array de mensagens para backends estritos (llama-server do
+ * Unsloth rejeita com 400 "conversation roles must alternate..." quando há
+ * papéis repetidos em sequência ou mais de um system). Um único system no
+ * topo; papéis iguais consecutivos são FUNDIDOS (nunca descartados), então a
+ * semântica do turno não muda. Provedores de nuvem aceitam este formato sem
+ * alteração de comportamento.
+ */
+function sanitizeMessages(messages) {
+  if (!Array.isArray(messages)) return messages;
+  const systems = messages
+    .filter((m) => m && m.role === 'system')
+    .map((m) => String(m.content ?? ''))
+    .filter((c) => c);
+  const rest = messages.filter((m) => m && m.role !== 'system');
+  const out = [];
+  if (systems.length) out.push({ role: 'system', content: systems.join('\n\n') });
+  for (const m of rest) {
+    const role = m.role === 'assistant' ? 'assistant' : 'user';
+    const content = String(m.content ?? '');
+    const prev = out[out.length - 1];
+    if (prev && prev.role === role) prev.content = prev.content ? `${prev.content}\n\n${content}` : content;
+    else out.push({ role, content });
+  }
+  // llama-server exige que o primeiro turno depois do system seja do usuário;
+  // um assistant na cabeça (corte de orçamento da janela ou histórico antigo)
+  // devolve 400 "roles must alternate" — descartá-lo mantém o turno válido.
+  if (out.length > 1 && out[0].role === 'system' && out[1].role === 'assistant') out.splice(1, 1);
+  return out;
+}
+
 function buildChatBody(prov, messages, opts) {
   const body = {
     model: opts.model || prov.model,
-    messages,
+    messages: sanitizeMessages(messages),
     temperature: opts.temperature != null ? opts.temperature : 0.9,
     max_tokens: opts.maxTokens != null ? opts.maxTokens : DEFAULT_MAX_TOKENS,
   };
@@ -504,6 +535,7 @@ module.exports = {
   hasKey,
   chatProviders,
   engines,
+  sanitizeMessages,
   CHAT_MODEL,
   EMBED_MODEL,
   BASE_URL,
