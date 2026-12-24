@@ -106,9 +106,9 @@ function makeError(message, status, provider) {
 /** Constrói a cadeia de provedores de chat que TÊM credenciais, em ordem. */
 function buildChatChain() {
   const chain = [];
-  if (hasKey()) {
-    chain.push({ name: 'nvidia', primary: true, baseUrl: BASE_URL, apiKey: API_KEY, model: CHAT_MODEL });
-  }
+  // NVIDIA NIM saiu da cadeia de chat (pedido do usuário, 2026-12-23): o
+  // nemotron-3-ultra-550b-a55b não é mais o primário. A chave NIM continua
+  // existindo só para embeddings (EMBED_MODEL), caso LOCAL_EMBED não exista.
   // Cloudflare Workers AI (mesma conta já usada para gerar capas)
   const cfToken = String(process.env.CLOUDFLARE_AI_TOKEN || '').trim();
   const cfAccount = String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -361,7 +361,7 @@ function withIdentity(out, prov, body, prefer, fellBack) {
 async function withChatFallback(run, messages, opts, bodyFor) {
   const chain = buildChatChain();
   if (!chain.length) {
-    throw makeError('NIM_API_KEY ausente ou inválida. Cole sua chave nvapi-... no arquivo .env e reinicie o servidor.', 500, 'nvidia');
+    throw makeError('Nenhum provedor de chat configurado. Verifique as chaves no arquivo .env e reinicie o servidor.', 500, 'none');
   }
   let delivered = false;
   const wrappedOpts = opts.onDelta || opts.stream
