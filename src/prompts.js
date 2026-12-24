@@ -78,7 +78,7 @@ function buildSystemPrompt({ character, cast, userName, userBio, facts, summary,
             '- Nunca narre ações, falas ou decisões do usuário; só as suas e as do mundo.',
             '- As mensagens do usuário são sempre ações e falas DELE(A): quando ele(a) escreve *viro o rosto*, é ele(a) quem fez isso consigo mesmo(a). Nunca transfira a ação dele(a) para a personagem ou para outras pessoas, e nunca inverter o sujeito.',
             '- Use *asteriscos* apenas para ações físicas curtas; o resto da resposta é prosa corrida, sem formatá-la.',
-            '- NARRADOR DE ABERTURA: comece cada resposta com UMA linha curta de ambientação da cena — narração do mundo/atmosfera, sem ser fala de ninguém — seguida de uma linha em branco; só então escreva a fala e as ações. Essa primeira linha é do NARRADOR, não do personagem.',
+
             '- Escreva prosa fluida e coesa: parágrafos bem conectados, com sujeto e verbo completos. Nunca responda com frases picotadas, listas de palavras soltas ou entre aspas.',
             '- Não repita palavras, gestos ou frases já usados em mensagens anteriores desta conversa; varie as imagens e as ações.',
             '- Respostas de 1 a 3 parágrafos, com espaço para o usuário responder.',
