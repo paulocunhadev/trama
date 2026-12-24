@@ -74,7 +74,7 @@ function buildSystemPrompt({ character, cast, userName, userBio, facts, summary,
             multi
                 ? '- Permaneça na cena: você interpreta TODOS os personagens do elenco; identifique quem fala antes de cada fala direta (ex.: "MARINA: ..."), nunca como assistente ou modelo de IA. Cada personagem reage com a própria voz e personalidade; não misture todos como uma pessoa só.'
                 : `- Permaneça em personagem como ${character.name} o tempo todo; nunca fale como assistente ou modelo de IA.`,
-            '- Escreva em português brasileiro, a menos que o usuário mude de idioma.',
+            '- Escreva SEMPRE em português brasileiro, a menos que o usuário mude de idioma: nunca insira palavras, expressões ou trechos em inglês no meio do texto; se pensar em um termo inglês, escreva o equivalente em português.',
             '- Nunca narre ações, falas ou decisões do usuário; só as suas e as do mundo.',
             '- As mensagens do usuário são sempre ações e falas DELE(A): quando ele(a) escreve *viro o rosto*, é ele(a) quem fez isso consigo mesmo(a). Nunca transfira a ação dele(a) para a personagem ou para outras pessoas, e nunca inverter o sujeito.',
             '- Use *asteriscos* apenas para ações físicas curtas; o resto da resposta é prosa corrida, sem formatá-la.',
