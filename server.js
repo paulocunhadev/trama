@@ -1180,6 +1180,14 @@ const server = http.createServer(async (req, res) => {
             'retome a cena na mesma voz e no mesmo tom, SEM repetir o que já foi escrito, sem saudação, ' +
             'sem resumir e sem pedir desculpas. Escreva só a continuação, como prosa corrida.',
         };
+        // Templates instruct (llama-server/Rocinante) encerram com EOS quando a
+        // conversa termina em assistant — o modelo vê a resposta como completa e
+        // devolve vazio. Um turno final de usuário dispara a continuação; os
+        // provedores de nuvem toleram o turno extra sem mudança de comportamento.
+        apiMessages.push({
+          role: 'user',
+          content: 'Continue exatamente de onde a sua última mensagem parou, na mesma voz, sem repetir nada. Escreva só a continuação.',
+        });
         await streamReply(res, sse, abort, convId, apiMessages, tokensUsed, {}, { id: last.id, prefix: last.content }, body.prefer);
       } catch (err) {
         log.error('chat', `continuar (conversa ${convId}): ${err.message}`);
