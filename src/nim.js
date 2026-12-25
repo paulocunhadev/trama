@@ -362,6 +362,14 @@ function buildChatBody(prov, messages, opts) {
     temperature: opts.temperature != null ? opts.temperature : 0.9,
     max_tokens: opts.maxTokens != null ? opts.maxTokens : DEFAULT_MAX_TOKENS,
   };
+  // Penalties anti-repetição: modelos fracos/gratuitos em loop literal de
+  // frases e imagens entre turnos. Modestos, para não matar a criatividade.
+  // Chamadas internas de memória (compactação/pontos) passam penalty:false —
+  // nelas o formato JSON importa mais que a variedade.
+  if (opts.penalty !== false) {
+    body.frequency_penalty = Number(process.env.CHAT_FREQUENCY_PENALTY ?? 0.3);
+    body.presence_penalty = Number(process.env.CHAT_PRESENCE_PENALTY ?? 0.3);
+  }
   if (opts.topP != null) body.top_p = opts.topP;
   // Parâmetro específico da NIM: desliga o "pensamento" dos modelos híbridos
   if (prov.name === 'nvidia' && !THINKING_ENABLED) body.chat_template_kwargs = { enable_thinking: false };

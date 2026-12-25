@@ -92,8 +92,12 @@ async function embedAndStore(conversationId, messageId, text) {
 
 /** Busca as memórias mais relevantes (excluindo as que já estão na janela verbatim). */
 function searchMemories(conversationId, queryVec, excludeMessageIds, k) {
+  // Respostas da própria personagem NÃO são memórias: re-injetá-las como
+  // "MEMÓRIAS RELEVANTES DE ANTES" faz o modelo copiar o que já disse
+  // (loop verbatim de frases/imagens entre turnos). Só o lado do usuário
+  // (e fatos/resumo) entra no RAG.
   const rows = db.prepare(
-    'SELECT id, message_id, text, vector FROM embeddings WHERE conversation_id = ?'
+    "SELECT e.id, e.message_id, e.text, e.vector FROM embeddings e LEFT JOIN messages m ON m.id = e.message_id WHERE e.conversation_id = ? AND (m.role IS NULL OR m.role != 'assistant')"
   ).all(conversationId);
 
   const scored = [];
@@ -301,7 +305,7 @@ async function extractKeyPoints(conv) {
     { role: 'user', content: `TRECHO DA CONVERSA:\n${transcript}` },
   ];
 
-  const out = await nim.chat(prompt, { temperature: 0.2, maxTokens: 600 });
+  const out = await nim.chat(prompt, { temperature: 0.2, maxTokens: 600, penalty: false });
   const raw = (out.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
   let parsed = null;
   try {
@@ -344,8 +348,8 @@ async function extractKeyPoints(conv) {
  */
 async function processReplyMemory(conversationId, assistantMsgId, assistantText) {
   try {
-    // Embedda a resposta (best-effort)
-    await embedAndStore(conversationId, assistantMsgId, assistantText);
+    // A resposta NÃO é embeddada de propósito: texto do próprio modelo não é
+    // memória (ver searchMemories). Embeddar só alimentaria o loop de repetição.
 
     const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId);
     if (!conv) return { compacted: false };
@@ -412,7 +416,7 @@ async function compact(conv, toCompact) {
     },
   ];
 
-  const out = await nim.chat(prompt, { temperature: 0.3, maxTokens: 1200 });
+  const out = await nim.chat(prompt, { temperature: 0.3, maxTokens: 1200, penalty: false });
   const raw = (out.content || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
 
   let parsed = null;

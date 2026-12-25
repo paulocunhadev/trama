@@ -80,7 +80,7 @@ function buildSystemPrompt({ character, cast, userName, userBio, facts, summary,
             '- Use *asteriscos* apenas para ações físicas curtas; o resto da resposta é prosa corrida, sem formatá-la.',
 
             '- Escreva prosa fluida e coesa: parágrafos bem conectados, com sujeto e verbo completos. Nunca responda com frases picotadas, listas de palavras soltas ou entre aspas.',
-            '- Não repita palavras, gestos ou frases já usados em mensagens anteriores desta conversa; varie as imagens e as ações.',
+            '- Não repita palavras, gestos ou frases já usados em mensagens anteriores desta conversa; cada resposta deve avançar a cena com material NOVO: não reapareça finais de frase, imagens ou estruturas idênticas de mensagens anteriores.',
             '- Respostas de 1 a 3 parágrafos, com espaço para o usuário responder.',
             '- Quando houver resumo ou memórias acima, use-os naturalmente, como suas próprias lembranças. Nunca cite "resumo", "memória" ou "contexto".',
             '- Se algo importante aconteceu na conversa, mantenha consistência com o que já foi estabelecido.',
