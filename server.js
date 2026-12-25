@@ -204,8 +204,10 @@ function buildImagePrompt(name, tagline, genre, era, age, appearance, persona) {
 
 /**
  * Gera a imagem com um provedor específico.
- * Padrão: Pollinations (sem chave). Opcional:
- *  - IMAGE_PROVIDER=cloudflare exige CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_AI_TOKEN.
+ * Padrão: Cloudflare (exige CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_AI_TOKEN).
+ * Outros valores possíveis para IMAGE_PROVIDER: gemini, pollinations
+ * (esta última marca as imagens com "pollinations.ai" e ficou fora da
+ * cadeia de fallback).
  *  - IMAGE_PROVIDER=gemini exige GEMINI_API_KEY (chave do Google AI Studio,
  *    tem camada gratuita com limite diário de imagens).
  * POLLINATIONS_BASE / GEMINI_BASE permite apontar a um espelho/local (testes).
@@ -282,13 +284,15 @@ function providerUsable(provider) {
 
 /**
  * Gera a capa com resiliência: tenta o provedor configurado (IMAGE_PROVIDER,
- * padrão pollinations) até 2 vezes; se continuar indisponível (5xx do
- * Pollinations etc.), cai automaticamente para os demais provedores que
- * tenham credenciais, na ordem pollinations → cloudflare → gemini.
+ * padrão cloudflare) até 2 vezes; se continuar indisponível, cai para os demais
+ * provedores que tenham credenciais, na ordem cloudflare → gemini.
+ * O Pollinations foi REMOVIDO da cadeia: a versão gratuita passou a marcar
+ * as imagens com "pollinations.ai", o que contraria a exigência de capas
+ * limpas geradas pelo Cloudflare.
  */
 async function generateCoverImage(prompt) {
-  const configured = (process.env.IMAGE_PROVIDER || 'pollinations').toLowerCase();
-  const order = ['pollinations', 'cloudflare', 'gemini'];
+  const configured = (process.env.IMAGE_PROVIDER || 'cloudflare').toLowerCase();
+  const order = ['cloudflare', 'gemini'];
   const chain = [configured, ...order.filter((p) => p !== configured)];
   const errors = [];
   for (const provider of chain) {
