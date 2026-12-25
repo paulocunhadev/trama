@@ -366,7 +366,9 @@ function buildChatBody(prov, messages, opts) {
   // frases e imagens entre turnos. Modestos, para não matar a criatividade.
   // Chamadas internas de memória (compactação/pontos) passam penalty:false —
   // nelas o formato JSON importa mais que a variedade.
-  if (opts.penalty !== false) {
+  // O endpoint OpenAI-compatível do Gemini rejeita campos desconhecidos com 400
+  // ("Unknown name frequency_penalty"), então o penalty fica fora para o Gemini.
+  if (opts.penalty !== false && prov.name !== 'gemini') {
     body.frequency_penalty = Number(process.env.CHAT_FREQUENCY_PENALTY ?? 0.3);
     body.presence_penalty = Number(process.env.CHAT_PRESENCE_PENALTY ?? 0.3);
   }
