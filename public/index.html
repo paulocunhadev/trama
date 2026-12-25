@@ -666,6 +666,13 @@
           <button type="button" class="btn" id="ncCoverBtn">🖼 Escolher imagem...</button>
           <button type="button" class="btn" id="ncCoverGen" title="Gera uma imagem de perfil a partir da descrição">✨ Gerar da descrição</button>
           <button type="button" class="btn" id="ncCoverRemove" style="display:none">Remover imagem</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;margin-top:4px">Provedor de imagem:
+            <select id="ncCoverProvider" style="padding:4px 6px;border-radius:6px;border:1px solid #555;background:#222;color:inherit">
+              <option value="cloudflare">Cloudflare</option>
+              <option value="gemini">Gemini</option>
+              <option value="pollinations">Pollinations (com marca)</option>
+            </select>
+          </label>
           <div class="hint">Capa opcional — PNG, JPG, GIF ou WebP até 5 MB. Ela aparece nos cartões e no banner.</div>
         </div>
       </div>
@@ -2453,6 +2460,14 @@ $('ncCoverRemove').addEventListener('click', () => {
   updateCoverPreview(editingCharId ? characters.find((x) => x.id === editingCharId) : null);
 });
 
+// A escolha do provedor de imagem fica salva no navegador (por usuário).
+(function initCoverProvider() {
+  const sel = $('ncCoverProvider');
+  if (!sel) return;
+  try { const saved = localStorage.getItem('tramaImgProvider'); if (saved) sel.value = saved; } catch { /* storage indisponível */ }
+  sel.addEventListener('change', () => { try { localStorage.setItem('tramaImgProvider', sel.value); } catch { /* idem */ } });
+})();
+
 // Gera a capa a partir da descrição (nome/tagline/gênero/época/persona).
 // Usa os campos atuais do formulário, sem exigir salvar antes.
 $('ncCoverGen').addEventListener('click', async () => {
@@ -2472,6 +2487,7 @@ $('ncCoverGen').addEventListener('click', async () => {
         tagline: $('ncTagline').value,
         genre: $('ncGenre').value,
         era: $('ncEra').value,
+        provider: $('ncCoverProvider').value,
       }),
     });
     if (!checkAuth(r)) return;

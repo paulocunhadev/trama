@@ -290,10 +290,15 @@ function providerUsable(provider) {
  * as imagens com "pollinations.ai", o que contraria a exigência de capas
  * limpas geradas pelo Cloudflare.
  */
-async function generateCoverImage(prompt) {
+async function generateCoverImage(prompt, preferred) {
   const configured = (process.env.IMAGE_PROVIDER || 'cloudflare').toLowerCase();
   const order = ['cloudflare', 'gemini'];
-  const chain = [configured, ...order.filter((p) => p !== configured)];
+  // O usuário pode escolher o provedor por geração (UI); o escolhido vai para
+  // o topo da cadeia e o restante segue como fallback. Pollinations só entra
+  // se for escolhido explicitamente (marcam a imagem com "pollinations.ai").
+  const known = ['cloudflare', 'gemini', 'pollinations'];
+  const pref = known.includes(String(preferred || '').toLowerCase()) ? String(preferred).toLowerCase() : configured;
+  const chain = [pref, ...order.filter((p) => p !== pref)];
   const errors = [];
   for (const provider of chain) {
     if (!providerUsable(provider)) {
@@ -966,7 +971,7 @@ const server = http.createServer(async (req, res) => {
       }
       const prompt = buildImagePrompt(name, pick('tagline', 300), pick('genre', 60), pick('era', 80), pick('age', 60), pick('appearance', 1000), persona);
       try {
-        const dataUrl = await generateCoverImage(prompt);
+        const dataUrl = await generateCoverImage(prompt, body.provider);
         log.info('cover', `capa gerada para personagem ${charId}`);
         return setCover(res, charId, dataUrl);
       } catch (err) {
@@ -1443,7 +1448,7 @@ const server = http.createServer(async (req, res) => {
         `${IMAGE_STYLE}, wide scene composition, cinematic lighting, no text, no watermark`,
       ].filter(Boolean).join(', ');
       try {
-        const dataUrl = await generateCoverImage(prompt);
+        const dataUrl = await generateCoverImage(prompt, body.provider);
         const dm = /^data:image\/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
         if (!dm) throw new Error('formato de imagem inesperado do provedor');
         const buf = Buffer.from(dm[2].replace(/\s+/g, ''), 'base64');
