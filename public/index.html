@@ -2500,6 +2500,8 @@ $('ncCoverGen').addEventListener('click', async () => {
     const ch = characters.find((x) => x.id === editingCharId);
     if (ch) ch.cover_image = j.cover_image;
     updateCoverPreview(ch);
+    // Atualiza carrossel, destaques e grade na hora, sem precisar de F5.
+    computeHero(); renderHero(); renderFeatured(); renderCharArea();
     // Se a conversa desta personagem está aberta, o fundo troca na hora.
     if (ch && currentChar && currentChar.id === ch.id) applyChatBg(currentChar);
     toast('Imagem gerada e salva!');
